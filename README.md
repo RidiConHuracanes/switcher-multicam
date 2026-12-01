@@ -47,6 +47,22 @@ verde y `PREVIEW` cuando está en preview.
 > `python -m http.server`) y abrir `http://localhost:...` como director. Los celulares, en
 > cambio, necesitan HTTPS, así que para ellos usa la versión de GitHub Pages.
 
+### Control remoto (segundo dispositivo)
+
+Además de las cámaras, puedes manejar el switcher desde **un celular o tablet** (por ejemplo,
+para dirigir desde el escenario mientras la laptop queda con OBS):
+
+1. En el director pulsa **📲 Invitar cámaras** y elige la pestaña **🎛 Control remoto**.
+2. Escanea ese QR con el dispositivo que va a dirigir.
+3. Verás las cámaras en miniatura (se actualizan ~2 veces por segundo) y qué está en PVW/PGM.
+   **Toca** una cámara para mandarla a preview, **doble toque** para mandarla directo al aire,
+   y usa los botones **CORTE** y **FUNDIDO**.
+
+El enlace del control lleva una **clave secreta** distinta del código de sala: quien solo tiene
+el QR de cámara no puede tomar el control. Si cierras la pestaña del director y abres una nueva,
+la clave cambia y hay que volver a escanear el QR del control. Se pueden conectar varios controles
+a la vez; la laptop sigue siendo el director principal (y la que se captura en OBS).
+
 ## 3. Transmitir a YouTube / Facebook con OBS
 
 1. En el director pulsa **🖥 Salida limpia** (tecla **L**): queda solo el video de programa, sin interfaz.
@@ -89,7 +105,8 @@ Todo está en `index.html`, comentado por secciones:
 
 1. Configuración (prefijo de sala, tiempos, servidores ICE/TURN)
 2. Utilidades generales
-3. Arranque (el rol se elige con `?rol=dir|cam&sala=CODIGO`)
+3. Arranque (el rol se elige con `?rol=dir|cam|ctl&sala=CODIGO`)
 4. Pantalla de inicio
-5. Director (conexión, multiview, monitores, corte/fundido, tally, salida limpia, atajos)
+5. Director (conexión, multiview, monitores, corte/fundido, tally, salida limpia, atajos, controles remotos)
 6. Cámara (captura, conexión y reintentos, tally, cambio de cámara con `replaceTrack`)
+7. Control remoto (miniaturas, estado PVW/PGM y comandos por canal de datos)

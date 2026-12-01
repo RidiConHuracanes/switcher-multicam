@@ -15,6 +15,8 @@
     · Inicio   → elegir rol y escribir el código de sala
     · Director → ve todas las cámaras y elige cuál sale al aire
     · Cámara   → un celular que envía su video al director
+    · Control  → un celular/tablet que maneja el switcher a distancia
+                 (?rol=ctl&sala=CODIGO&clave=CLAVE, se abre desde el QR del director)
 
   Tecnologías:
     · WebRTC (video P2P entre navegadores) a través de PeerJS
@@ -413,6 +415,35 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
   border-radius: 99px;
 }
 .cam-controles button.apagado { background: var(--rojo-osc); border-color: var(--rojo); }
+
+/* =====================================================================
+   5. CONTROL REMOTO (celular / tablet)
+   ===================================================================== */
+.control { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.ctl-fuentes {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  padding: 10px 12px 0;
+}
+.ctl-fuente {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--panel); border: 1px solid var(--borde); border-radius: var(--radio);
+  padding: 8px; font-size: 14px; min-width: 0;
+}
+.ctl-fuente span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctl-cuerpo { flex: 1; overflow: auto; padding: 12px; }
+.ctl-rejilla { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.tile img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.ctl-rejilla .tile { touch-action: manipulation; }
+.ctl-botones {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+  padding: 10px 12px calc(env(safe-area-inset-bottom, 0px) + 12px);
+  background: #101317; border-top: 1px solid var(--borde);
+}
+.ctl-botones button { padding: 18px; font-size: 18px; font-weight: 800; letter-spacing: 1.5px; }
+
+/* Pestañas del modal de invitación */
+.pestanas { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+.pestana.activa { background: var(--verde-osc); border-color: var(--verde); }
 </style>
 </head>
 <body>
@@ -506,8 +537,12 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
   <!-- Modal para invitar cámaras -->
   <div id="modal-invitar" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-titulo" hidden>
     <div class="modal-caja">
-      <h2 id="modal-titulo">Invitar cámaras</h2>
-      <p>Escanea el QR con cada celular o envíale el enlace.</p>
+      <h2 id="modal-titulo">Invitar</h2>
+      <div class="pestanas">
+        <button id="tab-inv-camara" class="pestana activa">📱 Cámara</button>
+        <button id="tab-inv-control" class="pestana">🎛 Control remoto</button>
+      </div>
+      <p id="invitar-texto">Escanea el QR con cada celular o envíale el enlace.</p>
       <div id="qr" class="qr"></div>
       <div class="fila-enlace">
         <input id="invitar-enlace" type="text" readonly>
@@ -579,6 +614,34 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
   </div>
 </section>
 
+<!-- =====================================================================
+     PANTALLA: CONTROL REMOTO
+     ===================================================================== -->
+<section id="pantalla-control" class="pantalla control" hidden>
+  <header class="barra">
+    <div class="marca"><span class="punto-rec"></span> CONTROL</div>
+    <div class="sala">Sala <strong id="ctl-codigo">-----</strong></div>
+    <div id="ctl-estado" class="estado estado-espera">Conectando…</div>
+  </header>
+
+  <div class="ctl-fuentes">
+    <div class="ctl-fuente"><span class="etiqueta etiqueta-pvw">PVW</span><span id="ctl-pvw">—</span></div>
+    <div class="ctl-fuente"><span class="etiqueta etiqueta-pgm">PGM</span><span id="ctl-pgm">—</span></div>
+  </div>
+
+  <main class="ctl-cuerpo">
+    <div id="ctl-error" class="error" hidden></div>
+    <div id="ctl-rejilla" class="rejilla ctl-rejilla"></div>
+    <p id="ctl-vacio" class="vacio">Esperando cámaras…</p>
+    <p class="nota">Toca = preview · doble toque = al aire. Las miniaturas se actualizan unas 2 veces por segundo.</p>
+  </main>
+
+  <footer class="ctl-botones">
+    <button id="ctl-corte" class="btn-rojo">CORTE</button>
+    <button id="ctl-fundido">FUNDIDO</button>
+  </footer>
+</section>
+
 <div id="aviso" class="aviso" hidden></div>
 
 <script>
@@ -602,6 +665,9 @@ const REINTENTO_CAMARA_MS = 3000;    // si la cámara no encuentra al director
 const ESPERA_CAIDA_MS = 6000;        // tiempo "desconectado" antes de darlo por caído
 const BITRATE_MAX_VIDEO = 2500000;   // 2,5 Mbps por cámara (cuida la WiFi)
 const CLAVE_NOMBRE = 'switcher.nombreCamara'; // clave en localStorage
+const MINIATURA_MS = 450;            // cada cuánto se mandan miniaturas al control remoto
+const MINIATURA_ANCHO = 256;         // tamaño de cada miniatura (16:9)
+const MINIATURA_ALTO = 144;
 
 // Servidores ICE: sirven para que dos dispositivos se encuentren a través de routers.
 const ICE_SERVERS = [
@@ -633,8 +699,8 @@ const OPCIONES_PEER = {
 const $ = (id) => document.getElementById(id);
 
 /** Genera un código de sala aleatorio, p. ej. "K7MZQ" */
-function generarCodigo() {
-  const azar = new Uint32Array(LARGO_CODIGO);
+function generarCodigo(largo = LARGO_CODIGO) {
+  const azar = new Uint32Array(largo);
   crypto.getRandomValues(azar);
   return Array.from(azar, (n) => LETRAS_CODIGO[n % LETRAS_CODIGO.length]).join('');
 }
@@ -727,6 +793,7 @@ function iniciarApp() {
 
   if (rol === 'dir') iniciarDirector(sala);
   else if (rol === 'cam') iniciarConfigCamara(sala);
+  else if (rol === 'ctl') iniciarControl(sala, normalizarCodigo(params.get('clave')));
   else iniciarInicio(sala);
 }
 
@@ -742,6 +809,27 @@ function irA(rol, sala) {
 window.addEventListener('pagehide', () => {
   if (dir.peer) dir.peer.destroy();
   if (cel.peer) cel.peer.destroy();
+  if (ctl.peer) ctl.peer.destroy();
+});
+
+// Wake Lock: evita que la pantalla del celular se apague (cámara y control remoto)
+let wakeLock = null;
+async function pedirWakeLock() {
+  if (!('wakeLock' in navigator)) return;
+  if (wakeLock && !wakeLock.released) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+  } catch (e) {
+    console.warn('Wake Lock no disponible:', e);
+  }
+}
+function soltarWakeLock() {
+  if (wakeLock) wakeLock.release().catch(() => {});
+  wakeLock = null;
+}
+// El navegador suelta el Wake Lock al ocultar la página: lo pedimos de nuevo al volver
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (cel.activa || ctl.activo)) pedirWakeLock();
 });
 
 
@@ -799,7 +887,12 @@ const dir = {
   pantallaCompletaPropia: false,
   temporizadorReconexion: null,
   temporizadorAyuda: null,
-  qrListo: false,
+  qr: null,               // instancia de QRCode del modal
+  modoInvitacion: 'cam',  // 'cam' o 'ctl' (qué QR muestra el modal)
+  claveControl: '',       // clave secreta que solo va en el enlace del control remoto
+  controles: new Set(),   // DataConnections de controles remotos aceptados
+  temporizadorMinis: null,
+  lienzoMini: null,
 };
 
 // ---------- 5.1 Arranque ----------
@@ -817,6 +910,16 @@ function iniciarDirector(salaURL) {
   document.title = `Director · ${dir.codigo} — Switcher`;
   $('dir-codigo').textContent = dir.codigo;
   document.documentElement.style.setProperty('--fundido', (FUNDIDO_MS / 2) + 'ms');
+
+  // Clave del control remoto: distinta del código de sala, así quien solo tiene
+  // el enlace de cámara NO puede manejar el switcher. Se guarda en sessionStorage
+  // para que recargar la pestaña no invalide los controles ya conectados.
+  const claveGuardada = 'switcher.claveControl.' + dir.codigo;
+  try { dir.claveControl = sessionStorage.getItem(claveGuardada) || ''; } catch { /* sin almacenamiento */ }
+  if (!dir.claveControl) {
+    dir.claveControl = generarCodigo(8);
+    try { sessionStorage.setItem(claveGuardada, dir.claveControl); } catch { /* sin almacenamiento */ }
+  }
 
   conectarEventosDirector();
   actualizarTodo();
@@ -859,9 +962,11 @@ function crearPeerDirector() {
     if (vigente()) recibirLlamada(call);
   });
 
-  // Una cámara abre el canal de datos (para el tally)
+  // Llega un canal de datos: puede ser de una cámara (tally) o de un control remoto
   peer.on('connection', (conn) => {
-    if (vigente()) recibirCanalDatos(conn);
+    if (!vigente()) return;
+    if (conn.metadata && conn.metadata.rol === 'control') recibirControl(conn);
+    else recibirCanalDatos(conn);
   });
 
   // Perdimos el servidor de señalización (las cámaras ya conectadas siguen
@@ -1120,15 +1225,19 @@ function actualizarMonitores() {
 
 function actualizarContador() {
   const n = dir.camaras.size;
-  $('dir-contador').textContent = n === 1 ? '1 cámara' : `${n} cámaras`;
+  const c = dir.controles.size;
+  let texto = n === 1 ? '1 cámara' : `${n} cámaras`;
+  if (c) texto += c === 1 ? ' · 1 control' : ` · ${c} controles`;
+  $('dir-contador').textContent = texto;
 }
 
-/** Refresca todo lo que depende del estado (monitores, tiles, tally) */
+/** Refresca todo lo que depende del estado (monitores, tiles, tally, controles) */
 function actualizarTodo() {
   actualizarMonitores();
   actualizarTiles();
   actualizarContador();
   for (const cam of dir.camaras.values()) enviarTally(cam);
+  enviarAControles(estadoParaControl());
 }
 
 // ---------- 5.6 Acciones del switcher ----------
@@ -1251,9 +1360,37 @@ function enlaceCamara() {
   return location.origin + location.pathname + '?' + params.toString();
 }
 
-function abrirModal() {
-  const enlace = enlaceCamara();
+/** El enlace del control lleva la clave secreta: compártelo solo con quien vaya a dirigir */
+function enlaceControl() {
+  const params = new URLSearchParams({ rol: 'ctl', sala: dir.codigo, clave: dir.claveControl });
+  return location.origin + location.pathname + '?' + params.toString();
+}
+
+/** Cambia el modal entre "invitar cámara" e "invitar control remoto" */
+function elegirInvitacion(modo) {
+  dir.modoInvitacion = modo;
+  const esControl = modo === 'ctl';
+  $('tab-inv-camara').classList.toggle('activa', !esControl);
+  $('tab-inv-control').classList.toggle('activa', esControl);
+  $('invitar-texto').textContent = esControl
+    ? 'Escanéalo con el celular o tablet que va a manejar el switcher. Este enlace da control total: no lo compartas con las cámaras.'
+    : 'Escanea el QR con cada celular o envíale el enlace.';
+
+  const enlace = esControl ? enlaceControl() : enlaceCamara();
   $('invitar-enlace').value = enlace;
+
+  const caja = $('qr');
+  if (typeof QRCode === 'undefined') {
+    caja.textContent = 'No se pudo cargar el generador de QR. Usa el enlace.';
+  } else if (!dir.qr) {
+    caja.textContent = '';
+    dir.qr = new QRCode(caja, { text: enlace, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M });
+  } else {
+    dir.qr.makeCode(enlace); // redibuja el mismo QR con otro texto
+  }
+}
+
+function abrirModal() {
 
   const avisoModal = $('invitar-aviso');
   if (location.protocol !== 'https:') {
@@ -1264,17 +1401,7 @@ function abrirModal() {
     avisoModal.hidden = true;
   }
 
-  if (!dir.qrListo) {
-    const caja = $('qr');
-    caja.textContent = '';
-    if (typeof QRCode !== 'undefined') {
-      new QRCode(caja, { text: enlace, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M });
-    } else {
-      caja.textContent = 'No se pudo cargar el generador de QR. Usa el enlace.';
-    }
-    dir.qrListo = true;
-  }
-
+  elegirInvitacion(dir.modoInvitacion);
   $('modal-invitar').hidden = false;
   $('btn-copiar').focus();
 }
@@ -1306,6 +1433,8 @@ function conectarEventosDirector() {
   $('btn-invitar').addEventListener('click', abrirModal);
   $('btn-cerrar-modal').addEventListener('click', cerrarModal);
   $('btn-copiar').addEventListener('click', copiarEnlace);
+  $('tab-inv-camara').addEventListener('click', () => elegirInvitacion('cam'));
+  $('tab-inv-control').addEventListener('click', () => elegirInvitacion('ctl'));
   $('modal-invitar').addEventListener('click', (e) => {
     if (e.target === e.currentTarget) cerrarModal(); // clic en el fondo oscuro
   });
@@ -1349,6 +1478,122 @@ function manejarTeclaDirector(e) {
   }
 }
 
+// ---------- 5.12 Controles remotos ----------
+// El control remoto se conecta solo por datos. El director le manda:
+//   { tipo:'estado', camaras:[{numero, nombre, senal}], programa, preview }
+//   { tipo:'mini', numero, img }   ← miniatura JPEG en base64
+// y el control le manda comandos:
+//   { tipo:'cmd', accion:'preview'|'aire'|'corte'|'fundido', numero? }
+
+function recibirControl(conn) {
+  const clave = normalizarCodigo(conn.metadata && conn.metadata.clave);
+
+  conn.on('open', () => {
+    if (clave !== dir.claveControl) {
+      // Clave incorrecta: avisamos y cerramos (el control deja de reintentar)
+      try { conn.send({ tipo: 'rechazado' }); } catch { /* ya cerrada */ }
+      setTimeout(() => conn.close(), 500);
+      return;
+    }
+    dir.controles.add(conn);
+    aviso('Se conectó un control remoto');
+    actualizarContador();
+    enviarAControles(estadoParaControl());
+    iniciarMiniaturas();
+  });
+
+  conn.on('data', (datos) => {
+    if (dir.controles.has(conn)) ejecutarComando(datos);
+  });
+
+  const quitar = () => {
+    if (dir.controles.delete(conn)) {
+      aviso('Se desconectó un control remoto');
+      actualizarContador();
+    }
+  };
+  conn.on('close', quitar);
+  conn.on('error', quitar);
+}
+
+/** Ejecuta un comando del control remoto (validando todo lo que llega) */
+function ejecutarComando(datos) {
+  if (!datos || datos.tipo !== 'cmd') return;
+  const cam = Number.isInteger(datos.numero) ? camaraPorNumero(datos.numero) : null;
+  switch (datos.accion) {
+    case 'preview': if (cam) mandarAPreview(cam.id); break;
+    case 'aire':    if (cam) mandarAlAire(cam.id); break;
+    case 'corte':   corte(); break;
+    case 'fundido': fundido(); break;
+  }
+}
+
+/** Resumen del estado para el control (solo números y nombres, nada de IDs internos) */
+function estadoParaControl() {
+  const pgm = dir.camaras.get(dir.programaId);
+  const pvw = dir.camaras.get(dir.previewId);
+  return {
+    tipo: 'estado',
+    camaras: [...dir.camaras.values()]
+      .sort((a, b) => a.numero - b.numero)
+      .map((c) => ({ numero: c.numero, nombre: c.nombre, senal: !!c.stream })),
+    programa: pgm ? pgm.numero : null,
+    preview: pvw ? pvw.numero : null,
+  };
+}
+
+function enviarAControles(mensaje) {
+  for (const conn of dir.controles) {
+    if (!conn.open) continue;
+    try { conn.send(mensaje); } catch (e) { console.warn('[director] no se pudo enviar al control', e); }
+  }
+}
+
+/** Arranca el envío periódico de miniaturas (se detiene solo si no hay controles) */
+function iniciarMiniaturas() {
+  if (dir.temporizadorMinis) return;
+  dir.temporizadorMinis = setInterval(enviarMiniaturas, MINIATURA_MS);
+}
+
+/**
+ * Dibuja cada cámara en un canvas pequeño y lo manda como JPEG.
+ * Es mucho más liviano que reenviar el video: ~10 KB por miniatura.
+ */
+function enviarMiniaturas() {
+  if (!dir.controles.size) {
+    clearInterval(dir.temporizadorMinis);
+    dir.temporizadorMinis = null;
+    return;
+  }
+  if (!dir.lienzoMini) {
+    dir.lienzoMini = document.createElement('canvas');
+    dir.lienzoMini.width = MINIATURA_ANCHO;
+    dir.lienzoMini.height = MINIATURA_ALTO;
+  }
+  const lienzo = dir.lienzoMini;
+  const ctx = lienzo.getContext('2d');
+
+  for (const cam of dir.camaras.values()) {
+    const v = cam.video;
+    if (!cam.stream || !v || v.readyState < 2 || !v.videoWidth) continue;
+
+    // Encajamos el video en 16:9 sin deformarlo (bandas negras si es vertical)
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, MINIATURA_ANCHO, MINIATURA_ALTO);
+    const escala = Math.min(MINIATURA_ANCHO / v.videoWidth, MINIATURA_ALTO / v.videoHeight);
+    const w = v.videoWidth * escala;
+    const h = v.videoHeight * escala;
+    ctx.drawImage(v, (MINIATURA_ANCHO - w) / 2, (MINIATURA_ALTO - h) / 2, w, h);
+    const img = lienzo.toDataURL('image/jpeg', 0.6);
+
+    for (const conn of dir.controles) {
+      // Si el canal va atrasado (WiFi lenta), saltamos esta miniatura
+      if (!conn.open || conn.bufferSize > 4) continue;
+      try { conn.send({ tipo: 'mini', numero: cam.numero, img }); } catch { /* se reintenta en la próxima */ }
+    }
+  }
+}
+
 
 /* =====================================================================
    6. CÁMARA (celular)
@@ -1371,7 +1616,6 @@ const cel = {
   temporizadorReintento: null,
   temporizadorPeer: null,
   temporizadorTimeout: null,
-  wakeLock: null,
   estadoTally: 'off',
   cambiando: false,
 };
@@ -1404,11 +1648,6 @@ function iniciarConfigCamara(sala) {
   $('btn-cambiar').addEventListener('click', cambiarCamara);
   $('btn-micro').addEventListener('click', alternarMicrofono);
   $('btn-salir').addEventListener('click', salirCamara);
-
-  // Si la pantalla vuelve a estar visible, pedimos de nuevo el Wake Lock
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && cel.activa) pedirWakeLock();
-  });
 }
 
 function mostrarErrorCamara(texto) {
@@ -1451,22 +1690,6 @@ function pedirMedios(frontal, conAudio) {
     video: restriccionesVideo(frontal),
     audio: conAudio ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
   });
-}
-
-/** Wake Lock: evita que la pantalla del celular se apague */
-async function pedirWakeLock() {
-  if (!('wakeLock' in navigator)) return;
-  if (cel.wakeLock && !cel.wakeLock.released) return;
-  try {
-    cel.wakeLock = await navigator.wakeLock.request('screen');
-  } catch (e) {
-    console.warn('[cámara] Wake Lock no disponible:', e);
-  }
-}
-
-function soltarWakeLock() {
-  if (cel.wakeLock) cel.wakeLock.release().catch(() => {});
-  cel.wakeLock = null;
 }
 
 // ---------- 6.3 Iniciar / salir ----------
@@ -1805,7 +2028,296 @@ function pintarMicrofono() {
 
 
 /* =====================================================================
-   7. ¡A ARRANCAR!
+   7. CONTROL REMOTO (celular / tablet)
+   ---------------------------------------------------------------------
+   Se conecta al director SOLO por un canal de datos: recibe el estado y
+   miniaturas, y envía comandos. No recibe video (así no satura la WiFi).
+   ===================================================================== */
+
+const ctl = {
+  sala: '',
+  clave: '',
+  peer: null,
+  conn: null,
+  activo: false,
+  conectado: false,
+  rechazado: false,       // el director dijo que la clave no vale: dejamos de reintentar
+  intento: 0,
+  temporizadorReintento: null,
+  temporizadorPeer: null,
+  temporizadorTimeout: null,
+  tiles: new Map(),       // numero → { el, img, espera, numero, insignia, nombre, tieneImagen }
+  ultimoToque: { numero: null, hora: 0 }, // para detectar el doble toque
+};
+
+const DOBLE_TOQUE_MS = 350;
+
+// ---------- 7.1 Arranque ----------
+
+function iniciarControl(sala, clave) {
+  mostrarPantalla('pantalla-control');
+  document.title = `Control · ${sala || '?'} — Switcher`;
+  $('ctl-codigo').textContent = sala || '-----';
+
+  if (!sala || !clave) {
+    ponerEstadoCtl('error', 'Enlace incompleto');
+    mostrarErrorControl('Este enlace de control está incompleto. Ábrelo desde el QR «🎛 Control remoto» del director.');
+    return;
+  }
+  if (!peerJsDisponible()) {
+    ponerEstadoCtl('error', 'Sin PeerJS');
+    mostrarErrorControl('No se pudo cargar PeerJS. Revisa la conexión a internet y recarga.');
+    return;
+  }
+
+  ctl.sala = sala;
+  ctl.clave = clave;
+  ctl.activo = true;
+
+  $('ctl-corte').addEventListener('click', () => enviarComando({ accion: 'corte' }));
+  $('ctl-fundido').addEventListener('click', () => enviarComando({ accion: 'fundido' }));
+
+  pedirWakeLock();
+  crearPeerControl();
+}
+
+function ponerEstadoCtl(tipo, texto) {
+  const el = $('ctl-estado');
+  el.className = 'estado estado-' + tipo;
+  el.textContent = texto;
+}
+
+function mostrarErrorControl(texto) {
+  const caja = $('ctl-error');
+  caja.textContent = texto;
+  caja.hidden = !texto;
+}
+
+// ---------- 7.2 Conexión (misma idea que la cámara: reintentos sin duplicar) ----------
+
+function crearPeerControl() {
+  if (!ctl.activo) return;
+  const peer = new Peer(OPCIONES_PEER);
+  ctl.peer = peer;
+  const vigente = () => ctl.peer === peer && ctl.activo;
+  ponerEstadoCtl('espera', 'Conectando al servidor…');
+
+  peer.on('open', () => { if (vigente()) conectarControl(); });
+  peer.on('disconnected', () => { if (vigente()) reconectarPeerControl(peer); });
+  peer.on('close', () => {
+    if (!vigente()) return;
+    ctl.peer = null;
+    cerrarConexionControl();
+    setTimeout(crearPeerControl, REINTENTO_CAMARA_MS);
+  });
+  peer.on('error', (err) => {
+    if (!vigente()) return;
+    console.warn('[control] error de PeerJS:', err.type, err);
+    if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) {
+      ponerEstadoCtl('espera', 'Sin servidor · reintentando…');
+      reconectarPeerControl(peer);
+    } else {
+      reintentarControl(); // peer-unavailable = el director aún no está
+    }
+  });
+}
+
+function reconectarPeerControl(peer) {
+  if (ctl.temporizadorPeer) return;
+  ctl.temporizadorPeer = setTimeout(() => {
+    ctl.temporizadorPeer = null;
+    if (ctl.peer !== peer || !ctl.activo) return;
+    try {
+      if (peer.destroyed) { ctl.peer = null; crearPeerControl(); }
+      else if (peer.disconnected) peer.reconnect();
+    } catch (e) {
+      ctl.peer = null;
+      crearPeerControl();
+    }
+  }, 2000);
+}
+
+function conectarControl() {
+  if (!ctl.activo || ctl.rechazado || !ctl.peer || ctl.peer.destroyed || ctl.peer.disconnected) return;
+  if (ctl.conectado || ctl.temporizadorReintento) return;
+
+  cerrarConexionControl();
+  const intento = ++ctl.intento;
+  const vigente = () => ctl.intento === intento && ctl.activo;
+
+  ponerEstadoCtl('espera', 'Buscando al director…');
+  const conn = ctl.peer.connect(PREFIJO_DIRECTOR + ctl.sala, {
+    metadata: { rol: 'control', clave: ctl.clave },
+    reliable: true,
+  });
+  if (!conn) { reintentarControl(); return; }
+  ctl.conn = conn;
+
+  const caer = () => { if (vigente()) reintentarControl(); };
+  ctl.temporizadorTimeout = setTimeout(() => { if (vigente() && !conn.open) caer(); }, 10000);
+
+  conn.on('open', () => {
+    if (!vigente()) return;
+    clearTimeout(ctl.temporizadorTimeout);
+    ctl.conectado = true;
+    ponerEstadoCtl('ok', 'Conectado');
+    mostrarErrorControl('');
+  });
+  conn.on('data', (datos) => { if (vigente()) recibirDelDirector(datos); });
+  conn.on('close', caer);
+  conn.on('error', caer);
+}
+
+function reintentarControl() {
+  if (ctl.rechazado) return;
+  ponerEstadoCtl('espera', 'Esperando al director…');
+  if (ctl.temporizadorReintento) return;
+  cerrarConexionControl();
+  ctl.temporizadorReintento = setTimeout(() => {
+    ctl.temporizadorReintento = null;
+    conectarControl();
+  }, REINTENTO_CAMARA_MS);
+}
+
+function cerrarConexionControl() {
+  ctl.intento++;
+  clearTimeout(ctl.temporizadorTimeout);
+  const conn = ctl.conn;
+  ctl.conn = null;
+  ctl.conectado = false;
+  try { if (conn) conn.close(); } catch { /* ya cerrada */ }
+}
+
+// ---------- 7.3 Mensajes del director ----------
+
+function recibirDelDirector(datos) {
+  if (!datos || typeof datos !== 'object') return;
+
+  if (datos.tipo === 'rechazado') {
+    ctl.rechazado = true;
+    cerrarConexionControl();
+    ponerEstadoCtl('error', 'Enlace no válido');
+    mostrarErrorControl('El director rechazó este control: el enlace es viejo o incorrecto. '
+      + 'Escanea otra vez el QR «🎛 Control remoto» del director.');
+  } else if (datos.tipo === 'estado') {
+    pintarEstadoControl(datos);
+  } else if (datos.tipo === 'mini') {
+    // Validamos: solo aceptamos imágenes JPEG en base64 y de tamaño razonable
+    const t = Number.isInteger(datos.numero) ? ctl.tiles.get(datos.numero) : null;
+    const img = datos.img;
+    if (!t || typeof img !== 'string' || img.length > 300000 || !img.startsWith('data:image/jpeg;base64,')) return;
+    t.img.src = img;
+    t.tieneImagen = true;
+    t.espera.hidden = true;
+  }
+}
+
+function pintarEstadoControl(datos) {
+  const lista = Array.isArray(datos.camaras) ? datos.camaras.slice(0, 60) : [];
+  const programa = Number.isInteger(datos.programa) ? datos.programa : null;
+  const preview = Number.isInteger(datos.preview) ? datos.preview : null;
+  const vistos = new Set();
+  let nombrePgm = '—';
+  let nombrePvw = '—';
+
+  for (const c of lista) {
+    if (!c || !Number.isInteger(c.numero) || c.numero < 1) continue;
+    const numero = c.numero;
+    const nombre = limpiarNombre(c.nombre);
+    vistos.add(numero);
+
+    const t = ctl.tiles.get(numero) || crearTileControl(numero);
+    const alAire = numero === programa;
+    const enPreview = numero === preview && !alAire;
+
+    t.numero.textContent = numero;
+    t.nombre.textContent = nombre;          // textContent: el nombre nunca se interpreta como HTML
+    t.insignia.textContent = alAire ? 'AL AIRE' : (enPreview ? 'PVW' : '');
+    t.el.classList.toggle('al-aire', alAire);
+    t.el.classList.toggle('en-preview', enPreview);
+
+    if (!c.senal) {                          // sin señal: quitamos la imagen vieja
+      t.tieneImagen = false;
+      t.img.removeAttribute('src');
+      t.espera.textContent = 'Sin señal';
+    } else if (!t.tieneImagen) {
+      t.espera.textContent = 'Cargando…';
+    }
+    t.espera.hidden = !!(c.senal && t.tieneImagen);
+
+    if (alAire) nombrePgm = `CAM ${numero} · ${nombre}`;
+    if (numero === preview) nombrePvw = `CAM ${numero} · ${nombre}`;
+  }
+
+  // Quitamos las tiles de cámaras que ya no están
+  for (const [numero, t] of ctl.tiles) {
+    if (!vistos.has(numero)) { t.el.remove(); ctl.tiles.delete(numero); }
+  }
+
+  $('ctl-pgm').textContent = nombrePgm;
+  $('ctl-pvw').textContent = nombrePvw;
+  $('ctl-vacio').hidden = ctl.tiles.size > 0;
+}
+
+function crearTileControl(numero) {
+  const el = document.createElement('div');
+  el.className = 'tile';
+
+  const img = document.createElement('img');
+  img.alt = '';
+
+  const espera = document.createElement('div');
+  espera.className = 'tile-espera';
+
+  const num = document.createElement('span');
+  num.className = 'tile-numero';
+
+  const insignia = document.createElement('span');
+  insignia.className = 'tile-insignia';
+
+  const nombre = document.createElement('span');
+  nombre.className = 'tile-nombre';
+
+  el.append(img, espera, num, insignia, nombre);
+
+  // Un toque = preview; dos toques seguidos en la misma tile = al aire.
+  // (Detectamos el doble toque a mano porque "dblclick" no es fiable en celulares.)
+  el.addEventListener('click', () => {
+    const ahora = Date.now();
+    const doble = ctl.ultimoToque.numero === numero && ahora - ctl.ultimoToque.hora < DOBLE_TOQUE_MS;
+    ctl.ultimoToque = { numero, hora: doble ? 0 : ahora };
+    enviarComando({ accion: doble ? 'aire' : 'preview', numero });
+  });
+
+  // Insertamos ordenada por número
+  const siguiente = [...ctl.tiles.entries()]
+    .filter(([n]) => n > numero)
+    .sort((a, b) => a[0] - b[0])[0];
+  $('ctl-rejilla').insertBefore(el, siguiente ? siguiente[1].el : null);
+
+  const tile = { el, img, espera, numero: num, insignia, nombre, tieneImagen: false };
+  ctl.tiles.set(numero, tile);
+  return tile;
+}
+
+// ---------- 7.4 Comandos ----------
+
+function enviarComando(cmd) {
+  if (!ctl.conn || !ctl.conn.open) {
+    aviso('Sin conexión con el director');
+    return;
+  }
+  try {
+    ctl.conn.send({ tipo: 'cmd', ...cmd });
+    if (navigator.vibrate) navigator.vibrate(25); // pequeña confirmación táctil
+  } catch (e) {
+    aviso('No se pudo enviar el comando');
+  }
+}
+
+
+/* =====================================================================
+   8. ¡A ARRANCAR!
    ===================================================================== */
 iniciarApp();
 </script>
