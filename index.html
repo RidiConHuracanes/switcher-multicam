@@ -1,0 +1,1813 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f12">
+<title>Switcher multicámara</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='40' fill='%23e5212e'/></svg>">
+
+<!--
+  =====================================================================
+  SWITCHER MULTICÁMARA (mini vMix / ATEM en el navegador)
+  ---------------------------------------------------------------------
+  Un solo archivo con tres "pantallas":
+    · Inicio   → elegir rol y escribir el código de sala
+    · Director → ve todas las cámaras y elige cuál sale al aire
+    · Cámara   → un celular que envía su video al director
+
+  Tecnologías:
+    · WebRTC (video P2P entre navegadores) a través de PeerJS
+    · Servidor de señalización público de PeerJS (0.peerjs.com)
+    · qrcodejs para dibujar el QR de invitación
+  =====================================================================
+-->
+
+<!-- Librerías externas (versiones fijas para que nada cambie solo) -->
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+<style>
+/* =====================================================================
+   1. VARIABLES Y BASE
+   ===================================================================== */
+:root {
+  --fondo: #0d0f12;
+  --panel: #161a20;
+  --panel-2: #1e232b;
+  --borde: #2a313b;
+  --texto: #e6e9ee;
+  --tenue: #8a94a3;
+  --rojo: #e5212e;      /* PROGRAMA / EN VIVO */
+  --rojo-osc: #5a0f14;
+  --verde: #19c25a;     /* PREVIEW */
+  --verde-osc: #0b4425;
+  --ambar: #f0a020;     /* estados de espera */
+  --radio: 8px;
+  --fundido: 150ms;     /* duración de cada mitad del fundido (JS la ajusta) */
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--fondo);
+  color: var(--texto);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  font: inherit;
+  color: var(--texto);
+  background: var(--panel-2);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, transform .05s;
+}
+button:hover:not(:disabled) { background: #29303a; border-color: #3a4350; }
+button:active:not(:disabled) { transform: translateY(1px); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+
+input[type="text"] {
+  font: inherit;
+  color: var(--texto);
+  background: var(--fondo);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  padding: 10px 12px;
+  width: 100%;
+}
+input[type="text"]:focus { outline: 2px solid var(--verde); outline-offset: 1px; }
+
+video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+
+.pantalla { min-height: 100%; }
+
+/* Aviso flotante (toast) */
+.aviso {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  background: #000c;
+  border: 1px solid var(--borde);
+  padding: 10px 16px;
+  border-radius: var(--radio);
+  font-size: 14px;
+  z-index: 100;
+  max-width: 90vw;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* =====================================================================
+   2. PANTALLA DE INICIO
+   ===================================================================== */
+.inicio {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 20px;
+}
+.tarjeta {
+  width: 100%;
+  max-width: 420px;
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: 14px;
+  padding: 28px 24px;
+}
+.tarjeta h1 { margin: 0 0 4px; font-size: 24px; display: flex; align-items: center; gap: 10px; }
+.tarjeta p.sub { margin: 0 0 22px; color: var(--tenue); font-size: 14px; }
+.tarjeta label.campo { display: block; font-size: 13px; color: var(--tenue); margin: 14px 0 6px; }
+.codigo-input { text-transform: uppercase; letter-spacing: 4px; font-weight: 700; font-size: 20px; text-align: center; }
+.botones-rol { display: grid; gap: 10px; margin-top: 20px; }
+.btn-grande { padding: 14px; font-size: 17px; font-weight: 700; }
+.btn-rojo { background: var(--rojo); border-color: var(--rojo); color: #fff; }
+.btn-rojo:hover:not(:disabled) { background: #f23642; border-color: #f23642; }
+.btn-verde { background: var(--verde); border-color: var(--verde); color: #04150b; }
+.btn-verde:hover:not(:disabled) { background: #2bd86c; border-color: #2bd86c; }
+.nota { font-size: 12px; color: var(--tenue); margin-top: 16px; line-height: 1.5; }
+.error {
+  background: var(--rojo-osc);
+  border: 1px solid var(--rojo);
+  color: #ffd6d9;
+  padding: 10px 12px;
+  border-radius: var(--radio);
+  font-size: 14px;
+  margin-top: 14px;
+  line-height: 1.4;
+}
+
+.punto-rec {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: var(--rojo);
+  box-shadow: 0 0 10px var(--rojo);
+  display: inline-block;
+  flex: none;
+}
+
+/* =====================================================================
+   3. DIRECTOR
+   ===================================================================== */
+.director { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+
+/* --- Barra superior --- */
+.barra {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: #101317;
+  border-bottom: 1px solid var(--borde);
+}
+.marca { display: flex; align-items: center; gap: 8px; font-weight: 800; letter-spacing: 2px; font-size: 14px; }
+.sala { font-size: 14px; color: var(--tenue); }
+.sala strong { color: var(--texto); font-size: 18px; letter-spacing: 3px; margin-left: 4px; font-family: ui-monospace, Consolas, monospace; }
+.estado {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; padding: 4px 10px; border-radius: 99px;
+  background: var(--panel-2); border: 1px solid var(--borde);
+}
+.estado::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--tenue); }
+.estado-ok::before { background: var(--verde); box-shadow: 0 0 6px var(--verde); }
+.estado-espera::before { background: var(--ambar); animation: parpadeo 1s infinite; }
+.estado-error::before { background: var(--rojo); }
+@keyframes parpadeo { 50% { opacity: .3; } }
+.contador { font-size: 13px; color: var(--tenue); }
+.acciones { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+#btn-sonido[aria-pressed="true"] { background: var(--verde-osc); border-color: var(--verde); }
+
+/* --- Cuerpo --- */
+.dir-cuerpo { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 16px; }
+
+/* --- Monitores PREVIEW / PROGRAMA --- */
+.monitores {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
+.monitor { margin: 0; }
+.monitor figcaption { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 14px; min-height: 24px; }
+.monitor figcaption span.nombre-fuente { color: var(--tenue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.etiqueta { font-weight: 800; font-size: 12px; letter-spacing: 1.5px; padding: 3px 8px; border-radius: 4px; color: #fff; }
+.etiqueta-pvw { background: var(--verde); color: #04150b; }
+.etiqueta-pgm { background: var(--rojo); }
+.pantalla-video {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 4px solid var(--borde);
+}
+.monitor-pvw .pantalla-video { border-color: var(--verde); }
+.monitor-pgm .pantalla-video { border-color: var(--rojo); box-shadow: 0 0 24px #e5212e44; }
+.sin-senal {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  color: var(--tenue);
+  font-weight: 700; letter-spacing: 3px; text-transform: uppercase;
+  background: repeating-linear-gradient(45deg, #0b0d10 0 14px, #111419 14px 28px);
+}
+/* Cortina negra para el fundido */
+.cortina {
+  position: absolute; inset: 0;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--fundido) ease-in-out;
+}
+.cortina.activa { opacity: 1; }
+
+/* --- Botones de transición --- */
+.transiciones { display: flex; flex-direction: column; gap: 10px; padding-top: 30px; }
+.btn-transicion {
+  width: 110px; padding: 14px 8px;
+  font-weight: 800; letter-spacing: 1.5px;
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+}
+.btn-transicion small { font-weight: 400; font-size: 11px; color: var(--tenue); letter-spacing: 0; }
+#btn-corte { background: #3a0a0e; border-color: var(--rojo); }
+#btn-corte:hover:not(:disabled) { background: var(--rojo); }
+
+/* --- Multiview --- */
+.multiview h2 { font-size: 14px; letter-spacing: 1.5px; text-transform: uppercase; margin: 0 0 10px; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.multiview h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--tenue); }
+.rejilla { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.tile {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border: 3px solid var(--borde);
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+}
+.tile:hover { border-color: #4a5462; }
+.tile.en-preview { border-color: var(--verde); }
+.tile.al-aire { border-color: var(--rojo); box-shadow: 0 0 16px #e5212e66; }
+.tile-numero {
+  position: absolute; top: 6px; left: 6px;
+  min-width: 26px; height: 26px; padding: 0 6px;
+  display: grid; place-items: center;
+  background: #000b; border-radius: 4px;
+  font-weight: 800; font-size: 15px;
+}
+.tile.en-preview .tile-numero { background: var(--verde); color: #04150b; }
+.tile.al-aire .tile-numero { background: var(--rojo); color: #fff; }
+.tile-insignia {
+  position: absolute; top: 6px; right: 6px;
+  font-size: 11px; font-weight: 800; letter-spacing: 1px;
+  padding: 3px 6px; border-radius: 4px;
+}
+.tile.en-preview .tile-insignia { background: var(--verde); color: #04150b; }
+.tile.al-aire .tile-insignia { background: var(--rojo); color: #fff; }
+.tile-nombre {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 16px 8px 6px;
+  font-size: 13px;
+  background: linear-gradient(transparent, #000c);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tile-espera { position: absolute; inset: 0; display: grid; place-items: center; color: var(--tenue); font-size: 13px; }
+.vacio {
+  color: var(--tenue);
+  border: 2px dashed var(--borde);
+  border-radius: var(--radio);
+  padding: 30px;
+  text-align: center;
+  margin: 0;
+}
+
+/* --- Modal "Invitar cámaras" --- */
+.modal {
+  position: fixed; inset: 0;
+  background: #000a;
+  display: grid; place-items: center;
+  z-index: 50;
+  padding: 20px;
+}
+.modal-caja {
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: 14px;
+  padding: 22px;
+  width: 100%;
+  max-width: 440px;
+  text-align: center;
+}
+.modal-caja h2 { margin: 0 0 6px; font-size: 20px; }
+.modal-caja p { color: var(--tenue); font-size: 14px; margin: 0 0 14px; }
+.qr {
+  display: inline-block;
+  background: #fff;
+  padding: 12px;
+  border-radius: var(--radio);
+  margin: 6px auto 14px;
+  min-width: 100px; min-height: 100px;
+}
+.qr img, .qr canvas { display: block; }
+.fila-enlace { display: flex; gap: 8px; }
+.fila-enlace input { font-size: 13px; font-family: ui-monospace, Consolas, monospace; }
+.modal-cerrar { margin-top: 14px; }
+
+/* --- Salida limpia (sin interfaz, para OBS / proyector) --- */
+.salida-limpia {
+  position: fixed; inset: 0;
+  background: #000;
+  z-index: 80;
+  cursor: none;
+}
+.salida-limpia .sin-senal { background: #000; }
+.limpia-ayuda {
+  position: absolute; top: 16px; left: 50%;
+  transform: translateX(-50%);
+  background: #000c; color: var(--tenue);
+  padding: 8px 14px; border-radius: var(--radio);
+  font-size: 13px;
+  transition: opacity .6s;
+  pointer-events: none;
+}
+.limpia-ayuda.oculta { opacity: 0; }
+
+/* --- Responsive del director --- */
+@media (max-width: 900px) {
+  .monitores { grid-template-columns: minmax(0, 1fr); }
+  .transiciones { flex-direction: row; justify-content: center; padding-top: 0; }
+  .acciones { margin-left: 0; }
+}
+
+/* =====================================================================
+   4. CÁMARA (celular)
+   ===================================================================== */
+.segmentado { border: 0; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.segmentado legend { font-size: 13px; color: var(--tenue); margin-bottom: 6px; padding: 0; }
+.segmentado label {
+  display: block; text-align: center;
+  padding: 10px; border-radius: var(--radio);
+  border: 1px solid var(--borde); background: var(--fondo);
+  cursor: pointer;
+}
+.segmentado input { position: absolute; opacity: 0; pointer-events: none; }
+.segmentado label:has(input:checked) { border-color: var(--verde); background: var(--verde-osc); }
+.check { display: flex; align-items: center; gap: 10px; margin-top: 16px; font-size: 15px; cursor: pointer; }
+.check input { width: 20px; height: 20px; accent-color: var(--verde); }
+
+.cam-vivo {
+  position: fixed; inset: 0;
+  background: #000;
+  overflow: hidden;
+}
+.cam-vivo video { object-fit: cover; }
+.cam-vivo video.espejo { transform: scaleX(-1); }
+
+/* Marco del tally: un borde grueso dibujado por encima del video */
+.cam-marco {
+  position: absolute; inset: 0;
+  pointer-events: none;
+  transition: box-shadow .2s;
+}
+.cam-vivo[data-tally="live"] .cam-marco { box-shadow: inset 0 0 0 16px var(--rojo); }
+.cam-vivo[data-tally="pvw"]  .cam-marco { box-shadow: inset 0 0 0 10px var(--verde); }
+
+.cam-arriba {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 26px);
+  left: 0; right: 0;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  pointer-events: none;
+}
+.cam-etiqueta {
+  font-weight: 900; letter-spacing: 2px; font-size: 18px;
+  padding: 8px 18px; border-radius: 6px;
+  background: #000a; color: #fff;
+}
+.cam-vivo[data-tally="live"] .cam-etiqueta { background: var(--rojo); }
+.cam-vivo[data-tally="pvw"]  .cam-etiqueta { background: var(--verde); color: #04150b; }
+.cam-estado { font-size: 13px; background: #000a; padding: 4px 10px; border-radius: 99px; color: var(--tenue); }
+.cam-estado.ok { color: var(--verde); }
+.cam-estado.espera { color: var(--ambar); }
+
+.cam-controles {
+  position: absolute;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 26px);
+  left: 0; right: 0;
+  display: flex; justify-content: center; gap: 12px;
+  padding: 0 16px;
+}
+.cam-controles button {
+  background: #000b;
+  border-color: #fff3;
+  padding: 12px 16px;
+  font-size: 15px;
+  border-radius: 99px;
+}
+.cam-controles button.apagado { background: var(--rojo-osc); border-color: var(--rojo); }
+</style>
+</head>
+<body>
+
+<noscript><p style="padding:20px">Esta aplicación necesita JavaScript.</p></noscript>
+
+<!-- =====================================================================
+     PANTALLA: INICIO
+     ===================================================================== -->
+<section id="pantalla-inicio" class="pantalla inicio" hidden>
+  <div class="tarjeta">
+    <h1><span class="punto-rec"></span> Switcher multicámara</h1>
+    <p class="sub">Celulares como cámaras, una computadora como director.</p>
+
+    <label class="campo" for="inicio-codigo">Código de sala</label>
+    <input id="inicio-codigo" class="codigo-input" type="text" maxlength="12"
+           autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC23">
+
+    <div class="botones-rol">
+      <button id="btn-soy-director" class="btn-grande btn-rojo">🎬 Soy el director</button>
+      <button id="btn-soy-camara" class="btn-grande btn-verde">📱 Soy una cámara</button>
+    </div>
+
+    <div id="inicio-error" class="error" hidden></div>
+
+    <p class="nota">
+      Director: si dejas el código vacío se crea una sala nueva.<br>
+      Cámara: escribe el código que aparece en la pantalla del director
+      (o escanea su código QR).
+    </p>
+  </div>
+</section>
+
+<!-- =====================================================================
+     PANTALLA: DIRECTOR
+     ===================================================================== -->
+<section id="pantalla-director" class="pantalla director" hidden>
+  <header class="barra">
+    <div class="marca"><span class="punto-rec"></span> SWITCHER</div>
+    <div class="sala">Sala <strong id="dir-codigo">-----</strong></div>
+    <div id="dir-estado" class="estado estado-espera">Conectando…</div>
+    <div id="dir-contador" class="contador">0 cámaras</div>
+    <div class="acciones">
+      <button id="btn-invitar">📲 Invitar cámaras</button>
+      <button id="btn-sonido" aria-pressed="false">🔇 Sonido: no</button>
+      <button id="btn-limpia" title="Atajo: L">🖥 Salida limpia</button>
+    </div>
+  </header>
+
+  <main class="dir-cuerpo">
+    <div class="monitores">
+      <figure class="monitor monitor-pvw">
+        <figcaption>
+          <span class="etiqueta etiqueta-pvw">PREVIEW</span>
+          <span id="pvw-nombre" class="nombre-fuente">—</span>
+        </figcaption>
+        <div class="pantalla-video">
+          <video id="video-pvw" muted playsinline autoplay></video>
+          <div id="pvw-sin" class="sin-senal">Sin señal</div>
+        </div>
+      </figure>
+
+      <div class="transiciones">
+        <button id="btn-corte" class="btn-transicion">CORTE<small>Espacio</small></button>
+        <button id="btn-fundido" class="btn-transicion">FUNDIDO<small>F</small></button>
+      </div>
+
+      <figure class="monitor monitor-pgm">
+        <figcaption>
+          <span class="etiqueta etiqueta-pgm">PROGRAMA</span>
+          <span id="pgm-nombre" class="nombre-fuente">—</span>
+        </figcaption>
+        <div class="pantalla-video">
+          <!-- Este video es el único que puede sonar (si "Sonido" está activado) -->
+          <video id="video-pgm" muted playsinline autoplay></video>
+          <div id="pgm-sin" class="sin-senal">Sin señal</div>
+          <div class="cortina"></div>
+        </div>
+      </figure>
+    </div>
+
+    <section class="multiview">
+      <h2>Multiview <small>clic = preview · doble clic = al aire · teclas 1–9 = preview · Espacio = corte · F = fundido · L = salida limpia</small></h2>
+      <div id="rejilla" class="rejilla"></div>
+      <p id="rejilla-vacia" class="vacio">
+        Aún no hay cámaras conectadas. Pulsa <strong>📲 Invitar cámaras</strong> y escanea el QR con los celulares.
+      </p>
+    </section>
+  </main>
+
+  <!-- Modal para invitar cámaras -->
+  <div id="modal-invitar" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-titulo" hidden>
+    <div class="modal-caja">
+      <h2 id="modal-titulo">Invitar cámaras</h2>
+      <p>Escanea el QR con cada celular o envíale el enlace.</p>
+      <div id="qr" class="qr"></div>
+      <div class="fila-enlace">
+        <input id="invitar-enlace" type="text" readonly>
+        <button id="btn-copiar">Copiar</button>
+      </div>
+      <div id="invitar-aviso" class="error" hidden></div>
+      <button id="btn-cerrar-modal" class="modal-cerrar">Cerrar (Esc)</button>
+    </div>
+  </div>
+
+  <!-- Salida limpia: solo el video de programa, sin interfaz -->
+  <div id="salida-limpia" class="salida-limpia" hidden>
+    <!-- Va muteado: el audio sale del monitor de programa (que sigue sonando detrás) -->
+    <video id="video-limpio" muted playsinline autoplay></video>
+    <div id="limpia-sin" class="sin-senal">Sin señal</div>
+    <div class="cortina"></div>
+    <div id="limpia-ayuda" class="limpia-ayuda">L o Esc para salir · 1–9, Espacio y F siguen funcionando</div>
+  </div>
+</section>
+
+<!-- =====================================================================
+     PANTALLA: CÁMARA
+     ===================================================================== -->
+<section id="pantalla-camara" class="pantalla" hidden>
+  <!-- Paso 1: configuración -->
+  <div id="cam-config" class="inicio">
+    <form id="form-camara" class="tarjeta" novalidate>
+      <h1>📱 Cámara</h1>
+      <p class="sub">Configura esta cámara y pulsa Iniciar.</p>
+
+      <label class="campo" for="cam-sala">Código de sala</label>
+      <input id="cam-sala" class="codigo-input" type="text" maxlength="12"
+             autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC23">
+
+      <label class="campo" for="cam-nombre">Nombre de la cámara</label>
+      <input id="cam-nombre" type="text" maxlength="24" placeholder="Ej.: Plano general">
+
+      <fieldset class="segmentado">
+        <legend>Lente</legend>
+        <label><input type="radio" name="lente" value="trasera" checked> Trasera</label>
+        <label><input type="radio" name="lente" value="frontal"> Frontal</label>
+      </fieldset>
+
+      <label class="check"><input id="cam-audio" type="checkbox" checked> Enviar audio</label>
+
+      <div class="botones-rol">
+        <button id="btn-iniciar" type="submit" class="btn-grande btn-verde">Iniciar</button>
+      </div>
+
+      <div id="cam-error" class="error" hidden></div>
+
+      <p class="nota">Consejo: pon el celular en <strong>horizontal</strong> y conectado al cargador.</p>
+    </form>
+  </div>
+
+  <!-- Paso 2: en vivo -->
+  <div id="cam-vivo" class="cam-vivo" data-tally="off" hidden>
+    <video id="cam-video" muted playsinline autoplay></video>
+    <div class="cam-marco"></div>
+    <div class="cam-arriba">
+      <div id="cam-etiqueta" class="cam-etiqueta">SIN CONEXIÓN</div>
+      <div id="cam-estado" class="cam-estado espera">Conectando…</div>
+    </div>
+    <div class="cam-controles">
+      <button id="btn-cambiar">🔄 Cambiar</button>
+      <button id="btn-micro">🎙 Micrófono</button>
+      <button id="btn-salir">✕ Salir</button>
+    </div>
+  </div>
+</section>
+
+<div id="aviso" class="aviso" hidden></div>
+
+<script>
+'use strict';
+
+/* =====================================================================
+   1. CONFIGURACIÓN
+   ===================================================================== */
+
+// El director se registra en PeerJS con este ID: switcher-itern-<CODIGO>.
+// Así cualquier cámara que conozca el código sabe a quién llamar.
+const PREFIJO_DIRECTOR = 'switcher-itern-';
+
+// Letras para generar códigos de sala (sin O, 0, I ni 1 para no confundirlas).
+const LETRAS_CODIGO = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const LARGO_CODIGO = 5;
+
+const FUNDIDO_MS = 300;              // duración total del fundido a negro
+const REINTENTO_DIRECTOR_MS = 4000;  // si el ID del director está ocupado
+const REINTENTO_CAMARA_MS = 3000;    // si la cámara no encuentra al director
+const ESPERA_CAIDA_MS = 6000;        // tiempo "desconectado" antes de darlo por caído
+const BITRATE_MAX_VIDEO = 2500000;   // 2,5 Mbps por cámara (cuida la WiFi)
+const CLAVE_NOMBRE = 'switcher.nombreCamara'; // clave en localStorage
+
+// Servidores ICE: sirven para que dos dispositivos se encuentren a través de routers.
+const ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  // ---------------------------------------------------------------
+  // SERVIDOR TURN (opcional): hace falta cuando las cámaras usan datos
+  // móviles o redes muy cerradas y el video no llega. Descomenta y
+  // completa con los datos de tu servidor (coturn, Metered, Twilio…):
+  //
+  // { urls: 'turn:tu-servidor.com:3478', username: 'usuario', credential: 'clave' },
+  // { urls: 'turns:tu-servidor.com:5349', username: 'usuario', credential: 'clave' },
+  // ---------------------------------------------------------------
+];
+
+// Opciones comunes para crear un Peer (usa el servidor público de PeerJS).
+const OPCIONES_PEER = {
+  debug: 1, // 0 = nada, 1 = errores, 2 = avisos, 3 = todo (útil para depurar)
+  config: { iceServers: ICE_SERVERS },
+};
+
+
+/* =====================================================================
+   2. UTILIDADES GENERALES
+   ===================================================================== */
+
+/** Atajo para document.getElementById */
+const $ = (id) => document.getElementById(id);
+
+/** Genera un código de sala aleatorio, p. ej. "K7MZQ" */
+function generarCodigo() {
+  const azar = new Uint32Array(LARGO_CODIGO);
+  crypto.getRandomValues(azar);
+  return Array.from(azar, (n) => LETRAS_CODIGO[n % LETRAS_CODIGO.length]).join('');
+}
+
+/** Deja el código en mayúsculas y solo con letras/números (seguro para un ID de PeerJS) */
+function normalizarCodigo(texto) {
+  return String(texto || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+}
+
+/**
+ * Limpia un nombre que viene de otro dispositivo: quita caracteres de control,
+ * recorta el largo y pone un valor por defecto. OJO: esto NO reemplaza escapar;
+ * siempre lo mostramos con textContent (nunca innerHTML).
+ */
+function limpiarNombre(texto, porDefecto = 'Cámara') {
+  const limpio = String(texto ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 24);
+  return limpio || porDefecto;
+}
+
+/** Muestra una de las tres pantallas y oculta las demás */
+function mostrarPantalla(id) {
+  for (const sec of document.querySelectorAll('.pantalla')) sec.hidden = (sec.id !== id);
+}
+
+/** Aviso flotante que desaparece solo */
+let temporizadorAviso = null;
+function aviso(mensaje) {
+  const caja = $('aviso');
+  caja.textContent = mensaje;
+  caja.hidden = false;
+  clearTimeout(temporizadorAviso);
+  temporizadorAviso = setTimeout(() => { caja.hidden = true; }, 2600);
+}
+
+/** ¿El usuario está escribiendo en un campo? (para no disparar atajos) */
+function esCampoDeTexto(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+/** play() devuelve una promesa que puede fallar (autoplay); la ignoramos */
+function reproducir(video) {
+  const p = video.play();
+  if (p && p.catch) p.catch(() => {});
+}
+
+/** Pone un stream en un <video> solo si cambió (evita parpadeos) */
+function asignarStream(video, stream) {
+  if (video.srcObject !== (stream || null)) video.srcObject = stream || null;
+  if (stream) reproducir(video);
+}
+
+/**
+ * Vigila la conexión WebRTC. Si falla, o queda "desconectada" más de
+ * ESPERA_CAIDA_MS, llama a alCaer(). sigueVigente() permite ignorar
+ * conexiones viejas que ya reemplazamos.
+ */
+function vigilarConexion(pc, sigueVigente, alCaer) {
+  if (!pc) return;
+  let temporizador = null;
+  pc.addEventListener('iceconnectionstatechange', () => {
+    if (!sigueVigente()) return;
+    const estado = pc.iceConnectionState;
+    clearTimeout(temporizador);
+    if (estado === 'failed' || estado === 'closed') {
+      alCaer();
+    } else if (estado === 'disconnected') {
+      temporizador = setTimeout(() => {
+        if (sigueVigente() && pc.iceConnectionState === 'disconnected') alCaer();
+      }, ESPERA_CAIDA_MS);
+    }
+  });
+}
+
+/** ¿Cargó PeerJS desde el CDN? */
+function peerJsDisponible() {
+  return typeof Peer !== 'undefined';
+}
+
+
+/* =====================================================================
+   3. ARRANQUE: el rol lo decide la URL
+   ===================================================================== */
+
+function iniciarApp() {
+  const params = new URLSearchParams(location.search);
+  const rol = params.get('rol');
+  const sala = normalizarCodigo(params.get('sala'));
+
+  if (rol === 'dir') iniciarDirector(sala);
+  else if (rol === 'cam') iniciarConfigCamara(sala);
+  else iniciarInicio(sala);
+}
+
+/** Recarga la página con el rol y la sala en la URL */
+function irA(rol, sala) {
+  const params = new URLSearchParams({ rol });
+  if (sala) params.set('sala', sala);
+  location.search = params.toString();
+}
+
+// Al cerrar o recargar la pestaña liberamos el ID en el servidor de PeerJS
+// (así el director puede volver a entrar a la misma sala enseguida).
+window.addEventListener('pagehide', () => {
+  if (dir.peer) dir.peer.destroy();
+  if (cel.peer) cel.peer.destroy();
+});
+
+
+/* =====================================================================
+   4. PANTALLA DE INICIO
+   ===================================================================== */
+
+function iniciarInicio(sala) {
+  mostrarPantalla('pantalla-inicio');
+  const campo = $('inicio-codigo');
+  const error = $('inicio-error');
+  campo.value = sala;
+
+  if (!peerJsDisponible()) {
+    error.textContent = 'No se pudo cargar PeerJS. Revisa tu conexión a internet y recarga la página.';
+    error.hidden = false;
+  }
+
+  $('btn-soy-director').addEventListener('click', () => {
+    irA('dir', normalizarCodigo(campo.value)); // vacío = sala nueva
+  });
+
+  $('btn-soy-camara').addEventListener('click', () => {
+    const codigo = normalizarCodigo(campo.value);
+    if (!codigo) {
+      error.textContent = 'Escribe el código de sala que muestra el director.';
+      error.hidden = false;
+      campo.focus();
+      return;
+    }
+    irA('cam', codigo);
+  });
+
+  campo.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('btn-soy-camara').click();
+  });
+}
+
+
+/* =====================================================================
+   5. DIRECTOR
+   ===================================================================== */
+
+// Estado del director. Cada cámara se guarda en un Map usando el ID de
+// PeerJS del celular como clave.
+const dir = {
+  codigo: '',
+  peer: null,
+  camaras: new Map(),     // idPeer → { id, numero, nombre, stream, call, conn, tile, video }
+  programaId: null,       // cámara que está AL AIRE
+  previewId: null,        // cámara en PREVIEW
+  sonido: false,
+  enTransicion: false,    // true mientras dura un fundido
+  limpiaActiva: false,
+  pantallaCompletaPropia: false,
+  temporizadorReconexion: null,
+  temporizadorAyuda: null,
+  qrListo: false,
+};
+
+// ---------- 5.1 Arranque ----------
+
+function iniciarDirector(salaURL) {
+  dir.codigo = salaURL || generarCodigo();
+
+  // Si generamos el código, lo ponemos en la URL: así recargar no cambia de sala.
+  if (!salaURL) {
+    const params = new URLSearchParams({ rol: 'dir', sala: dir.codigo });
+    history.replaceState(null, '', '?' + params.toString());
+  }
+
+  mostrarPantalla('pantalla-director');
+  document.title = `Director · ${dir.codigo} — Switcher`;
+  $('dir-codigo').textContent = dir.codigo;
+  document.documentElement.style.setProperty('--fundido', (FUNDIDO_MS / 2) + 'ms');
+
+  conectarEventosDirector();
+  actualizarTodo();
+
+  if (!peerJsDisponible()) {
+    ponerEstadoDir('error', 'No se pudo cargar PeerJS (¿sin internet?)');
+    return;
+  }
+  crearPeerDirector();
+}
+
+function ponerEstadoDir(tipo, texto) {
+  const el = $('dir-estado');
+  el.className = 'estado estado-' + tipo; // ok | espera | error
+  el.textContent = texto;
+}
+
+// ---------- 5.2 Conexión con el servidor de PeerJS ----------
+
+function crearPeerDirector() {
+  clearTimeout(dir.temporizadorReconexion);
+  dir.temporizadorReconexion = null;
+
+  // Primero "soltamos" el peer viejo para que sus eventos ya no cuenten.
+  const viejo = dir.peer;
+  dir.peer = null;
+  if (viejo && !viejo.destroyed) viejo.destroy();
+
+  ponerEstadoDir('espera', 'Conectando al servidor…');
+  const peer = new Peer(PREFIJO_DIRECTOR + dir.codigo, OPCIONES_PEER);
+  dir.peer = peer;
+  const vigente = () => dir.peer === peer;
+
+  peer.on('open', () => {
+    if (vigente()) ponerEstadoDir('ok', 'En línea');
+  });
+
+  // Una cámara nos llama con su video
+  peer.on('call', (call) => {
+    if (vigente()) recibirLlamada(call);
+  });
+
+  // Una cámara abre el canal de datos (para el tally)
+  peer.on('connection', (conn) => {
+    if (vigente()) recibirCanalDatos(conn);
+  });
+
+  // Perdimos el servidor de señalización (las cámaras ya conectadas siguen
+  // funcionando porque el video va directo P2P). Intentamos volver.
+  peer.on('disconnected', () => {
+    if (!vigente() || peer.destroyed || dir.temporizadorReconexion) return;
+    ponerEstadoDir('espera', 'Reconectando al servidor…');
+    programarReconexionDir(() => reconectarPeerDir(peer), 2000);
+  });
+
+  peer.on('close', () => {
+    // El peer se destruyó sin que lo pidiéramos: lo creamos de nuevo.
+    if (vigente()) programarReconexionDir(crearPeerDirector, REINTENTO_DIRECTOR_MS);
+  });
+
+  peer.on('error', (err) => {
+    if (!vigente()) return;
+    console.warn('[director] error de PeerJS:', err.type, err);
+    switch (err.type) {
+      case 'unavailable-id':
+        // Otro director (o esta misma pestaña antes de recargar) tiene el ID.
+        ponerEstadoDir('error', `Sala ${dir.codigo} ocupada · reintentando cada 4 s…`);
+        programarReconexionDir(crearPeerDirector, REINTENTO_DIRECTOR_MS);
+        break;
+      case 'network':
+      case 'server-error':
+      case 'socket-error':
+      case 'socket-closed':
+        ponerEstadoDir('espera', 'Sin conexión con el servidor · reintentando…');
+        programarReconexionDir(() => reconectarPeerDir(peer), 3000);
+        break;
+      case 'browser-incompatible':
+        ponerEstadoDir('error', 'Este navegador no soporta WebRTC');
+        break;
+      default:
+        // Otros errores (p. ej. de una cámara concreta) no tumban la sala.
+        break;
+    }
+  });
+}
+
+/** Un solo temporizador de reconexión a la vez (evita reintentos duplicados) */
+function programarReconexionDir(fn, ms) {
+  if (dir.temporizadorReconexion) return;
+  dir.temporizadorReconexion = setTimeout(() => {
+    dir.temporizadorReconexion = null;
+    fn();
+  }, ms);
+}
+
+function reconectarPeerDir(peer) {
+  if (dir.peer !== peer) return;
+  try {
+    if (peer.destroyed) crearPeerDirector();
+    else if (peer.disconnected) peer.reconnect();
+  } catch (e) {
+    console.warn('[director] reconnect falló, creando peer nuevo', e);
+    crearPeerDirector();
+  }
+}
+
+// ---------- 5.3 Cámaras que llegan y se van ----------
+
+/** Devuelve la cámara con ese ID o la crea (con su número y su tile) */
+function obtenerCamara(idPeer, metadata) {
+  let cam = dir.camaras.get(idPeer);
+  const nombre = metadata && metadata.nombre;
+  if (!cam) {
+    cam = {
+      id: idPeer,
+      numero: numeroLibre(),
+      nombre: limpiarNombre(nombre),
+      stream: null,
+      call: null,
+      conn: null,
+      tile: null,
+      video: null,
+    };
+    dir.camaras.set(idPeer, cam);
+    crearTile(cam);
+    aviso(`Se conectó CAM ${cam.numero} · ${cam.nombre}`);
+  } else if (nombre) {
+    cam.nombre = limpiarNombre(nombre);
+  }
+  return cam;
+}
+
+/** El número más bajo libre (1, 2, 3…) para que las teclas 1–9 sean estables */
+function numeroLibre() {
+  const usados = new Set([...dir.camaras.values()].map((c) => c.numero));
+  let n = 1;
+  while (usados.has(n)) n++;
+  return n;
+}
+
+function camaraPorNumero(numero) {
+  for (const cam of dir.camaras.values()) if (cam.numero === numero) return cam;
+  return null;
+}
+
+/** Llamada de video entrante */
+function recibirLlamada(call) {
+  const cam = obtenerCamara(call.peer, call.metadata);
+
+  // Si la cámara se reconectó, cerramos la llamada vieja.
+  if (cam.call && cam.call !== call) {
+    const vieja = cam.call;
+    cam.call = null;
+    vieja.close();
+  }
+  cam.call = call;
+  const vigente = () => cam.call === call && dir.camaras.get(cam.id) === cam;
+
+  call.answer(); // contestamos sin enviar video: el director solo recibe
+
+  call.on('stream', (stream) => {
+    if (!vigente()) return;
+    const primeraVez = !cam.stream;
+    cam.stream = stream;
+    asignarStream(cam.video, stream);
+
+    if (primeraVez) {
+      // Regla: la primera cámara va directo al aire; la siguiente, a preview.
+      const otrasConSenal = [...dir.camaras.values()].some((c) => c !== cam && c.stream);
+      if (!dir.programaId && !otrasConSenal) dir.programaId = cam.id;
+      else if (!dir.previewId && dir.programaId !== cam.id) dir.previewId = cam.id;
+    }
+    actualizarTodo();
+  });
+
+  const caer = () => { if (vigente()) quitarCamara(cam); };
+  call.on('close', caer);
+  call.on('error', caer);
+  vigilarConexion(call.peerConnection, vigente, caer);
+}
+
+/** Canal de datos entrante (lo usamos para mandar el tally) */
+function recibirCanalDatos(conn) {
+  const cam = obtenerCamara(conn.peer, conn.metadata);
+
+  if (cam.conn && cam.conn !== conn) {
+    const vieja = cam.conn;
+    cam.conn = null;
+    vieja.close();
+  }
+  cam.conn = conn;
+  const vigente = () => cam.conn === conn && dir.camaras.get(cam.id) === cam;
+
+  conn.on('open', () => {
+    if (vigente()) enviarTally(cam);
+  });
+  // El director no espera datos de las cámaras; si llegan, se ignoran.
+  const caer = () => { if (vigente()) quitarCamara(cam); };
+  conn.on('close', caer);
+  conn.on('error', caer);
+}
+
+/** Saca una cámara: borra su tile y, si estaba al aire, programa queda "Sin señal" */
+function quitarCamara(cam) {
+  if (dir.camaras.get(cam.id) !== cam) return; // ya se había quitado
+  dir.camaras.delete(cam.id);
+
+  const { call, conn } = cam;
+  cam.call = null;
+  cam.conn = null;
+  if (call) call.close();
+  if (conn) conn.close();
+
+  if (cam.tile) cam.tile.remove();
+  if (dir.programaId === cam.id) dir.programaId = null;
+  if (dir.previewId === cam.id) dir.previewId = null;
+
+  aviso(`Se desconectó CAM ${cam.numero} · ${cam.nombre}`);
+  actualizarTodo();
+}
+
+// ---------- 5.4 Multiview (tiles) ----------
+
+function crearTile(cam) {
+  const tile = document.createElement('div');
+  tile.className = 'tile';
+
+  const video = document.createElement('video');
+  video.muted = true;         // las tiles SIEMPRE van muteadas
+  video.playsInline = true;
+  video.autoplay = true;
+
+  const espera = document.createElement('div');
+  espera.className = 'tile-espera';
+  espera.textContent = 'Conectando…';
+
+  const numero = document.createElement('span');
+  numero.className = 'tile-numero';
+
+  const insignia = document.createElement('span');
+  insignia.className = 'tile-insignia';
+
+  const nombre = document.createElement('span');
+  nombre.className = 'tile-nombre';
+
+  tile.append(video, espera, numero, insignia, nombre);
+
+  tile.addEventListener('click', () => mandarAPreview(cam.id));
+  tile.addEventListener('dblclick', () => mandarAlAire(cam.id));
+
+  cam.tile = tile;
+  cam.video = video;
+
+  // Insertamos la tile ordenada por número
+  const rejilla = $('rejilla');
+  const siguiente = [...dir.camaras.values()]
+    .filter((c) => c.tile && c !== cam && c.numero > cam.numero)
+    .sort((a, b) => a.numero - b.numero)[0];
+  rejilla.insertBefore(tile, siguiente ? siguiente.tile : null);
+}
+
+function actualizarTiles() {
+  for (const cam of dir.camaras.values()) {
+    const alAire = cam.id === dir.programaId;
+    const enPreview = cam.id === dir.previewId && !alAire;
+    const t = cam.tile;
+    t.classList.toggle('al-aire', alAire);
+    t.classList.toggle('en-preview', enPreview);
+    t.querySelector('.tile-numero').textContent = cam.numero;
+    t.querySelector('.tile-nombre').textContent = cam.nombre;   // textContent = texto seguro
+    t.querySelector('.tile-insignia').textContent = alAire ? 'AL AIRE' : (enPreview ? 'PVW' : '');
+    t.querySelector('.tile-espera').hidden = !!cam.stream;
+    t.title = `CAM ${cam.numero} · ${cam.nombre}`;
+  }
+  $('rejilla-vacia').hidden = dir.camaras.size > 0;
+}
+
+// ---------- 5.5 Monitores PREVIEW y PROGRAMA ----------
+
+function pintarMonitor(video, sinSenal, etiqueta, cam) {
+  const stream = cam ? cam.stream : null;
+  asignarStream(video, stream);
+  sinSenal.hidden = !!stream;
+  etiqueta.textContent = cam ? `CAM ${cam.numero} · ${cam.nombre}` : '—';
+}
+
+function actualizarMonitores() {
+  const pgm = dir.camaras.get(dir.programaId) || null;
+  const pvw = dir.camaras.get(dir.previewId) || null;
+
+  pintarMonitor($('video-pvw'), $('pvw-sin'), $('pvw-nombre'), pvw);
+  pintarMonitor($('video-pgm'), $('pgm-sin'), $('pgm-nombre'), pgm);
+
+  // Salida limpia: mismo stream que programa
+  asignarStream($('video-limpio'), pgm ? pgm.stream : null);
+  $('limpia-sin').hidden = !!(pgm && pgm.stream);
+
+  // Solo el monitor de programa puede sonar, y solo si "Sonido" está activado
+  $('video-pgm').muted = !dir.sonido;
+}
+
+function actualizarContador() {
+  const n = dir.camaras.size;
+  $('dir-contador').textContent = n === 1 ? '1 cámara' : `${n} cámaras`;
+}
+
+/** Refresca todo lo que depende del estado (monitores, tiles, tally) */
+function actualizarTodo() {
+  actualizarMonitores();
+  actualizarTiles();
+  actualizarContador();
+  for (const cam of dir.camaras.values()) enviarTally(cam);
+}
+
+// ---------- 5.6 Acciones del switcher ----------
+
+function mandarAPreview(id) {
+  if (!dir.camaras.has(id)) return;
+  dir.previewId = id;
+  actualizarTodo();
+}
+
+function mandarAlAire(id) {
+  if (!dir.camaras.has(id) || dir.enTransicion) return;
+  // Si la cámara estaba en preview, lo que estaba al aire pasa a preview.
+  if (dir.previewId === id) dir.previewId = dir.programaId;
+  dir.programaId = id;
+  actualizarTodo();
+}
+
+/** CORTE: intercambia preview y programa, como un switcher real */
+function corte() {
+  if (dir.enTransicion) return;
+  if (!dir.previewId) { aviso('No hay ninguna cámara en preview'); return; }
+  [dir.programaId, dir.previewId] = [dir.previewId, dir.programaId];
+  actualizarTodo();
+}
+
+/** FUNDIDO: a negro, corte, y vuelta desde negro (FUNDIDO_MS en total) */
+function fundido() {
+  if (dir.enTransicion) return;
+  if (!dir.previewId) { aviso('No hay ninguna cámara en preview'); return; }
+
+  dir.enTransicion = true;
+  const cortinas = document.querySelectorAll('#pantalla-director .cortina');
+  const mitad = FUNDIDO_MS / 2;
+  cortinas.forEach((c) => c.classList.add('activa'));     // 1) se va a negro
+
+  setTimeout(() => {
+    dir.enTransicion = false;
+    corte();                                                // 2) cambiamos en negro
+    dir.enTransicion = true;
+    cortinas.forEach((c) => c.classList.remove('activa')); // 3) vuelve la imagen
+    setTimeout(() => { dir.enTransicion = false; }, mitad);
+  }, mitad);
+}
+
+// ---------- 5.7 Tally ----------
+
+/** Le dice a la cámara si está al aire, en preview o apagada */
+function enviarTally(cam) {
+  if (!cam.conn || !cam.conn.open) return;
+  let estado = 'off';
+  if (cam.id === dir.programaId) estado = 'live';
+  else if (cam.id === dir.previewId) estado = 'pvw';
+  try {
+    cam.conn.send({ tipo: 'tally', estado, numero: cam.numero });
+  } catch (e) {
+    console.warn('[director] no se pudo enviar tally', e);
+  }
+}
+
+// ---------- 5.8 Sonido ----------
+
+function alternarSonido() {
+  dir.sonido = !dir.sonido;
+  const btn = $('btn-sonido');
+  btn.setAttribute('aria-pressed', String(dir.sonido));
+  btn.textContent = dir.sonido ? '🔊 Sonido: sí' : '🔇 Sonido: no';
+  const video = $('video-pgm');
+  video.muted = !dir.sonido;
+  reproducir(video); // el clic cuenta como "gesto del usuario" para el autoplay con audio
+}
+
+// ---------- 5.9 Salida limpia ----------
+
+function abrirLimpia() {
+  dir.limpiaActiva = true;
+  $('salida-limpia').hidden = false;
+  actualizarMonitores();
+
+  // Mostramos la ayuda unos segundos y luego la escondemos
+  const ayuda = $('limpia-ayuda');
+  ayuda.classList.remove('oculta');
+  clearTimeout(dir.temporizadorAyuda);
+  dir.temporizadorAyuda = setTimeout(() => ayuda.classList.add('oculta'), 2500);
+
+  // Intentamos pantalla completa real (útil para proyector). Si no se puede, queda el overlay.
+  const raiz = document.documentElement;
+  if (raiz.requestFullscreen && !document.fullscreenElement) {
+    raiz.requestFullscreen()
+      .then(() => { dir.pantallaCompletaPropia = true; })
+      .catch(() => {});
+  }
+}
+
+function cerrarLimpia() {
+  dir.limpiaActiva = false;
+  $('salida-limpia').hidden = true;
+  if (dir.pantallaCompletaPropia && document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+  dir.pantallaCompletaPropia = false;
+}
+
+function alternarLimpia() {
+  if (dir.limpiaActiva) cerrarLimpia(); else abrirLimpia();
+}
+
+// Si el usuario sale de pantalla completa con Esc, cerramos también el overlay
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && dir.pantallaCompletaPropia && dir.limpiaActiva) {
+    dir.pantallaCompletaPropia = false;
+    cerrarLimpia();
+  }
+});
+
+// ---------- 5.10 Modal "Invitar cámaras" ----------
+
+function enlaceCamara() {
+  const params = new URLSearchParams({ rol: 'cam', sala: dir.codigo });
+  return location.origin + location.pathname + '?' + params.toString();
+}
+
+function abrirModal() {
+  const enlace = enlaceCamara();
+  $('invitar-enlace').value = enlace;
+
+  const avisoModal = $('invitar-aviso');
+  if (location.protocol !== 'https:') {
+    avisoModal.textContent = 'Ojo: esta página no está en HTTPS. Los celulares solo pueden usar la cámara '
+      + 'si la app está publicada con HTTPS (por ejemplo, en GitHub Pages).';
+    avisoModal.hidden = false;
+  } else {
+    avisoModal.hidden = true;
+  }
+
+  if (!dir.qrListo) {
+    const caja = $('qr');
+    caja.textContent = '';
+    if (typeof QRCode !== 'undefined') {
+      new QRCode(caja, { text: enlace, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M });
+    } else {
+      caja.textContent = 'No se pudo cargar el generador de QR. Usa el enlace.';
+    }
+    dir.qrListo = true;
+  }
+
+  $('modal-invitar').hidden = false;
+  $('btn-copiar').focus();
+}
+
+function cerrarModal() {
+  $('modal-invitar').hidden = true;
+}
+
+async function copiarEnlace() {
+  const campo = $('invitar-enlace');
+  try {
+    await navigator.clipboard.writeText(campo.value);
+  } catch {
+    // Plan B para navegadores sin API de portapapeles
+    campo.select();
+    document.execCommand('copy');
+  }
+  $('btn-copiar').textContent = '¡Copiado!';
+  setTimeout(() => { $('btn-copiar').textContent = 'Copiar'; }, 1500);
+}
+
+// ---------- 5.11 Botones y atajos de teclado ----------
+
+function conectarEventosDirector() {
+  $('btn-corte').addEventListener('click', corte);
+  $('btn-fundido').addEventListener('click', fundido);
+  $('btn-sonido').addEventListener('click', alternarSonido);
+  $('btn-limpia').addEventListener('click', abrirLimpia);
+  $('btn-invitar').addEventListener('click', abrirModal);
+  $('btn-cerrar-modal').addEventListener('click', cerrarModal);
+  $('btn-copiar').addEventListener('click', copiarEnlace);
+  $('modal-invitar').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) cerrarModal(); // clic en el fondo oscuro
+  });
+
+  document.addEventListener('keydown', manejarTeclaDirector);
+}
+
+function manejarTeclaDirector(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;  // no pisar atajos del navegador
+  if (esCampoDeTexto(e.target)) return;            // el usuario está escribiendo
+
+  const modalAbierto = !$('modal-invitar').hidden;
+
+  if (e.key === 'Escape') {
+    if (modalAbierto) cerrarModal();
+    else if (dir.limpiaActiva) cerrarLimpia();
+    return;
+  }
+  if (modalAbierto || e.repeat) return;
+
+  // 1–9 → preview de esa cámara
+  if (/^[1-9]$/.test(e.key)) {
+    const cam = camaraPorNumero(Number(e.key));
+    if (cam) mandarAPreview(cam.id);
+    else aviso(`No hay CAM ${e.key}`);
+    e.preventDefault();
+    return;
+  }
+
+  if (e.code === 'Space' || e.key === ' ') {
+    // Quitamos el foco de cualquier botón para que Espacio no lo "pulse" también
+    if (document.activeElement && document.activeElement.tagName === 'BUTTON') document.activeElement.blur();
+    e.preventDefault();
+    corte();
+    return;
+  }
+
+  switch (e.key.toLowerCase()) {
+    case 'f': fundido(); break;
+    case 'l': alternarLimpia(); break;
+  }
+}
+
+
+/* =====================================================================
+   6. CÁMARA (celular)
+   ===================================================================== */
+
+// Estado de la cámara ("cel" de celular, para no confundir con "cam" del director)
+const cel = {
+  sala: '',
+  nombre: '',
+  peer: null,
+  stream: null,
+  frontal: false,
+  enviarAudio: true,
+  microfonoActivo: true,
+  activa: false,          // true mientras estamos "en vivo"
+  call: null,
+  conn: null,
+  conectado: false,
+  intento: 0,             // cada intento de conexión tiene un número; los viejos se ignoran
+  temporizadorReintento: null,
+  temporizadorPeer: null,
+  temporizadorTimeout: null,
+  wakeLock: null,
+  estadoTally: 'off',
+  cambiando: false,
+};
+
+// ---------- 6.1 Pantalla de configuración ----------
+
+function iniciarConfigCamara(sala) {
+  mostrarPantalla('pantalla-camara');
+  $('cam-config').hidden = false;
+  $('cam-vivo').hidden = true;
+  document.title = 'Cámara — Switcher';
+
+  $('cam-sala').value = sala;
+  try { $('cam-nombre').value = localStorage.getItem(CLAVE_NOMBRE) || ''; } catch { /* modo privado */ }
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    mostrarErrorCamara('Este navegador no permite usar la cámara en esta página. '
+      + 'La app tiene que abrirse con HTTPS (por ejemplo desde GitHub Pages), '
+      + 'y en iPhone conviene usar Safari.');
+    $('btn-iniciar').disabled = true;
+  } else if (!peerJsDisponible()) {
+    mostrarErrorCamara('No se pudo cargar PeerJS. Revisa la conexión a internet y recarga.');
+    $('btn-iniciar').disabled = true;
+  }
+
+  $('form-camara').addEventListener('submit', (e) => {
+    e.preventDefault();
+    iniciarCamara();
+  });
+  $('btn-cambiar').addEventListener('click', cambiarCamara);
+  $('btn-micro').addEventListener('click', alternarMicrofono);
+  $('btn-salir').addEventListener('click', salirCamara);
+
+  // Si la pantalla vuelve a estar visible, pedimos de nuevo el Wake Lock
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && cel.activa) pedirWakeLock();
+  });
+}
+
+function mostrarErrorCamara(texto) {
+  const caja = $('cam-error');
+  caja.textContent = texto;
+  caja.hidden = !texto;
+}
+
+/** Traduce los errores de getUserMedia a mensajes entendibles */
+function traducirErrorMedios(err) {
+  switch (err && err.name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'Se negó el permiso para usar la cámara/micrófono. Toca el candado de la barra '
+        + 'de direcciones, permite Cámara y Micrófono y vuelve a pulsar Iniciar.';
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return 'No se encontró una cámara compatible en este dispositivo.';
+    case 'NotReadableError':
+    case 'AbortError':
+      return 'La cámara está ocupada por otra app (cierra WhatsApp, la cámara, Zoom…) e inténtalo de nuevo.';
+    default:
+      return 'No se pudo abrir la cámara: ' + ((err && err.message) || err);
+  }
+}
+
+// ---------- 6.2 Captura de video y audio ----------
+
+function restriccionesVideo(frontal) {
+  return {
+    facingMode: { ideal: frontal ? 'user' : 'environment' },
+    width: { ideal: 1280 },
+    height: { ideal: 720 },
+    frameRate: { ideal: 30 },
+  };
+}
+
+function pedirMedios(frontal, conAudio) {
+  return navigator.mediaDevices.getUserMedia({
+    video: restriccionesVideo(frontal),
+    audio: conAudio ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
+  });
+}
+
+/** Wake Lock: evita que la pantalla del celular se apague */
+async function pedirWakeLock() {
+  if (!('wakeLock' in navigator)) return;
+  if (cel.wakeLock && !cel.wakeLock.released) return;
+  try {
+    cel.wakeLock = await navigator.wakeLock.request('screen');
+  } catch (e) {
+    console.warn('[cámara] Wake Lock no disponible:', e);
+  }
+}
+
+function soltarWakeLock() {
+  if (cel.wakeLock) cel.wakeLock.release().catch(() => {});
+  cel.wakeLock = null;
+}
+
+// ---------- 6.3 Iniciar / salir ----------
+
+async function iniciarCamara() {
+  mostrarErrorCamara('');
+  const sala = normalizarCodigo($('cam-sala').value);
+  if (!sala) {
+    mostrarErrorCamara('Escribe el código de sala que muestra el director.');
+    $('cam-sala').focus();
+    return;
+  }
+
+  cel.sala = sala;
+  cel.nombre = limpiarNombre($('cam-nombre').value);
+  try { localStorage.setItem(CLAVE_NOMBRE, cel.nombre); } catch { /* sin almacenamiento */ }
+  cel.frontal = document.querySelector('input[name="lente"]:checked').value === 'frontal';
+  cel.enviarAudio = $('cam-audio').checked;
+  cel.microfonoActivo = true;
+
+  const btn = $('btn-iniciar');
+  btn.disabled = true;
+  btn.textContent = 'Abriendo cámara…';
+  try {
+    cel.stream = await pedirMedios(cel.frontal, cel.enviarAudio);
+  } catch (err) {
+    console.warn('[cámara] getUserMedia falló:', err);
+    mostrarErrorCamara(traducirErrorMedios(err));
+    btn.disabled = false;
+    btn.textContent = 'Iniciar';
+    return;
+  }
+  btn.disabled = false;
+  btn.textContent = 'Iniciar';
+
+  // Guardamos la sala en la URL por si se recarga la página
+  history.replaceState(null, '', '?' + new URLSearchParams({ rol: 'cam', sala }).toString());
+
+  // Pasamos a la vista en vivo
+  $('cam-config').hidden = true;
+  $('cam-vivo').hidden = false;
+  mostrarVideoLocal();
+  $('btn-micro').hidden = !cel.enviarAudio;
+  pintarMicrofono();
+  pintarTally('off', null, false);
+
+  cel.activa = true;
+  pedirWakeLock();
+  crearPeerCamara();
+}
+
+function mostrarVideoLocal() {
+  const video = $('cam-video');
+  video.srcObject = null;          // reasignar fuerza a algunos navegadores a refrescar
+  video.srcObject = cel.stream;
+  video.classList.toggle('espejo', cel.frontal); // la frontal se ve en espejo (solo aquí)
+  reproducir(video);
+}
+
+function salirCamara() {
+  cel.activa = false;
+  clearTimeout(cel.temporizadorReintento);
+  clearTimeout(cel.temporizadorPeer);
+  cel.temporizadorReintento = null;
+  cel.temporizadorPeer = null;
+  cerrarConexionesCam();
+  if (cel.peer) cel.peer.destroy();
+  cel.peer = null;
+  if (cel.stream) cel.stream.getTracks().forEach((t) => t.stop());
+  cel.stream = null;
+  $('cam-video').srcObject = null;
+  soltarWakeLock();
+
+  $('cam-vivo').hidden = true;
+  $('cam-config').hidden = false;
+}
+
+// ---------- 6.4 Conexión con el director ----------
+
+function ponerEstadoCam(texto, tipo = 'espera') {
+  const el = $('cam-estado');
+  el.textContent = texto;
+  el.className = 'cam-estado ' + tipo;
+}
+
+/** Crea el Peer del celular (con un ID aleatorio que da el servidor) */
+function crearPeerCamara() {
+  if (!cel.activa) return;
+  const peer = new Peer(OPCIONES_PEER);
+  cel.peer = peer;
+  const vigente = () => cel.peer === peer && cel.activa;
+  ponerEstadoCam('Conectando al servidor…');
+
+  peer.on('open', () => {
+    if (vigente()) conectarAlDirector();
+  });
+
+  peer.on('disconnected', () => {
+    if (vigente()) programarReconexionPeerCam(peer);
+  });
+
+  peer.on('close', () => {
+    // Se destruyó sin que saliéramos: creamos uno nuevo
+    if (!vigente()) return;
+    cel.peer = null;
+    cerrarConexionesCam();
+    setTimeout(crearPeerCamara, REINTENTO_CAMARA_MS);
+  });
+
+  peer.on('error', (err) => {
+    if (!vigente()) return;
+    console.warn('[cámara] error de PeerJS:', err.type, err);
+    switch (err.type) {
+      case 'peer-unavailable':
+        // El director todavía no abrió la sala (o se cayó)
+        programarReintentoCam();
+        break;
+      case 'network':
+      case 'server-error':
+      case 'socket-error':
+      case 'socket-closed':
+        ponerEstadoCam('Sin conexión con el servidor · reintentando…');
+        programarReconexionPeerCam(peer);
+        break;
+      case 'browser-incompatible':
+        ponerEstadoCam('Este navegador no soporta WebRTC', 'espera');
+        break;
+      default:
+        programarReintentoCam();
+    }
+  });
+}
+
+/** Si perdemos el servidor de señalización, intentamos reconectar el mismo Peer */
+function programarReconexionPeerCam(peer) {
+  if (cel.temporizadorPeer) return;
+  cel.temporizadorPeer = setTimeout(() => {
+    cel.temporizadorPeer = null;
+    if (cel.peer !== peer || !cel.activa) return;
+    try {
+      if (peer.destroyed) { cel.peer = null; crearPeerCamara(); }
+      else if (peer.disconnected) peer.reconnect(); // al volver dispara 'open'
+    } catch (e) {
+      console.warn('[cámara] reconnect falló', e);
+      cel.peer = null;
+      crearPeerCamara();
+    }
+  }, 2000);
+}
+
+/** Llama al director: media (video+audio) y datos (tally) */
+function conectarAlDirector() {
+  if (!cel.activa || !cel.peer || cel.peer.destroyed || cel.peer.disconnected) return;
+  if (cel.conectado) return;               // ya estamos conectados: no duplicar
+  if (cel.temporizadorReintento) return;   // ya hay un reintento programado
+
+  cerrarConexionesCam();                   // por si quedaba algo a medias
+  const intento = ++cel.intento;
+  const vigente = () => cel.intento === intento && cel.activa;
+  const destino = PREFIJO_DIRECTOR + cel.sala;
+  const metadata = { nombre: cel.nombre };
+
+  ponerEstadoCam('Buscando al director…');
+  const call = cel.peer.call(destino, cel.stream, { metadata });
+  const conn = cel.peer.connect(destino, { metadata, reliable: true });
+  if (!call || !conn) { programarReintentoCam(); return; }
+  cel.call = call;
+  cel.conn = conn;
+
+  const caer = () => { if (vigente()) programarReintentoCam(); };
+
+  // Si en 10 s no se abrió el canal, volvemos a intentar
+  cel.temporizadorTimeout = setTimeout(() => {
+    if (vigente() && !conn.open) caer();
+  }, 10000);
+
+  conn.on('open', () => {
+    if (!vigente()) return;
+    clearTimeout(cel.temporizadorTimeout);
+    cel.conectado = true;
+    ponerEstadoCam('Conectado al director', 'ok');
+  });
+  conn.on('data', (datos) => {
+    if (vigente()) recibirTally(datos);
+  });
+  conn.on('close', caer);
+  conn.on('error', caer);
+  call.on('close', caer);
+  call.on('error', caer);
+
+  const pc = call.peerConnection;
+  vigilarConexion(pc, vigente, caer);
+  if (pc) {
+    let limitado = false;
+    pc.addEventListener('iceconnectionstatechange', () => {
+      const s = pc.iceConnectionState;
+      if (!limitado && (s === 'connected' || s === 'completed')) {
+        limitado = true;
+        limitarBitrate(pc);
+      }
+    });
+  }
+}
+
+/** Cierra la conexión actual y espera REINTENTO_CAMARA_MS antes de volver a probar */
+function programarReintentoCam() {
+  pintarTally('off', null, false);
+  ponerEstadoCam('Esperando al director…');
+  if (cel.temporizadorReintento) return;   // evita reintentos duplicados
+  cerrarConexionesCam();
+  cel.temporizadorReintento = setTimeout(() => {
+    cel.temporizadorReintento = null;
+    conectarAlDirector();
+  }, REINTENTO_CAMARA_MS);
+}
+
+function cerrarConexionesCam() {
+  cel.intento++;                            // invalida los eventos de la conexión vieja
+  clearTimeout(cel.temporizadorTimeout);
+  const { call, conn } = cel;
+  cel.call = null;
+  cel.conn = null;
+  cel.conectado = false;
+  try { if (call) call.close(); } catch { /* ya cerrada */ }
+  try { if (conn) conn.close(); } catch { /* ya cerrada */ }
+}
+
+/** Limita el bitrate de video para que varias cámaras quepan en la WiFi */
+async function limitarBitrate(pc) {
+  for (const sender of pc.getSenders()) {
+    if (!sender.track || sender.track.kind !== 'video') continue;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || !params.encodings.length) continue;
+      params.encodings[0].maxBitrate = BITRATE_MAX_VIDEO;
+      await sender.setParameters(params);
+    } catch (e) {
+      console.warn('[cámara] no se pudo limitar el bitrate', e);
+    }
+  }
+}
+
+// ---------- 6.5 Tally ----------
+
+/** Mensaje del director: { tipo:'tally', estado:'live'|'pvw'|'off', numero } */
+function recibirTally(datos) {
+  if (!datos || datos.tipo !== 'tally') return;
+  if (!['live', 'pvw', 'off'].includes(datos.estado)) return;  // validamos lo que llega
+  const numero = Number.isInteger(datos.numero) && datos.numero > 0 && datos.numero < 1000 ? datos.numero : null;
+  pintarTally(datos.estado, numero, true);
+}
+
+function pintarTally(estado, numero, conectado) {
+  const antes = cel.estadoTally;
+  cel.estadoTally = estado;
+  $('cam-vivo').dataset.tally = estado;
+
+  const sufijo = numero ? ` · CAM ${numero}` : '';
+  let texto;
+  if (!conectado) texto = 'SIN CONEXIÓN';
+  else if (estado === 'live') texto = 'EN VIVO' + sufijo;
+  else if (estado === 'pvw') texto = 'PREVIEW' + sufijo;
+  else texto = numero ? `CAM ${numero}` : 'CONECTADA';
+  $('cam-etiqueta').textContent = texto;
+
+  // Pequeña vibración al entrar al aire (si el celular lo permite)
+  if (estado === 'live' && antes !== 'live' && navigator.vibrate) navigator.vibrate(200);
+}
+
+// ---------- 6.6 Controles en vivo ----------
+
+/** Cambia entre cámara frontal y trasera SIN reconectar (replaceTrack) */
+async function cambiarCamara() {
+  if (cel.cambiando || !cel.stream) return;
+  cel.cambiando = true;
+  const btn = $('btn-cambiar');
+  btn.disabled = true;
+
+  const vieja = cel.stream.getVideoTracks()[0];
+  const frontalNueva = !cel.frontal;
+
+  // 1) Detenemos el track viejo: muchos celulares no pueden abrir dos cámaras a la vez
+  if (vieja) vieja.stop();
+
+  // 2) Abrimos la otra cámara (si falla, intentamos volver a la anterior)
+  let nueva = null;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: restriccionesVideo(frontalNueva) });
+    nueva = s.getVideoTracks()[0];
+    cel.frontal = frontalNueva;
+  } catch (err) {
+    console.warn('[cámara] no se pudo cambiar de cámara:', err);
+    aviso('No se pudo cambiar de cámara');
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video: restriccionesVideo(cel.frontal) });
+      nueva = s.getVideoTracks()[0];
+    } catch (err2) {
+      aviso(traducirErrorMedios(err2));
+    }
+  }
+
+  if (nueva) {
+    // 3) Actualizamos nuestro stream local
+    if (vieja) cel.stream.removeTrack(vieja);
+    cel.stream.addTrack(nueva);
+    mostrarVideoLocal();
+
+    // 4) Reemplazamos el track en la conexión que ya existe (sin volver a llamar)
+    const pc = cel.call && cel.call.peerConnection;
+    if (pc) {
+      const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+      if (sender) {
+        try { await sender.replaceTrack(nueva); }
+        catch (e) { console.warn('[cámara] replaceTrack falló', e); }
+      }
+    }
+  }
+
+  btn.disabled = false;
+  cel.cambiando = false;
+}
+
+function alternarMicrofono() {
+  const pista = cel.stream && cel.stream.getAudioTracks()[0];
+  if (!pista) return;
+  cel.microfonoActivo = !cel.microfonoActivo;
+  pista.enabled = cel.microfonoActivo; // deshabilitar = envía silencio, sin renegociar
+  pintarMicrofono();
+}
+
+function pintarMicrofono() {
+  const btn = $('btn-micro');
+  btn.textContent = cel.microfonoActivo ? '🎙 Micrófono' : '🔇 Silenciado';
+  btn.classList.toggle('apagado', !cel.microfonoActivo);
+}
+
+
+/* =====================================================================
+   7. ¡A ARRANCAR!
+   ===================================================================== */
+iniciarApp();
+</script>
+</body>
+</html>
