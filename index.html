@@ -1492,6 +1492,8 @@ function alternarLimpia() {
 
 /** Estilos de la ventana emergente (texto fijo, no viene de ningún peer) */
 const CSS_VENTANA = `
+  /* Sin esta regla, ".sin { display: grid }" le gana al atributo hidden y el letrero no se oculta */
+  [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   body { cursor: none; font-family: system-ui, sans-serif; }
   video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
