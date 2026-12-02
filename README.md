@@ -37,8 +37,9 @@ La cámara del celular **solo funciona con HTTPS**, y GitHub Pages lo da gratis.
 | Mandarla directo al aire | Doble clic en su tile |
 | Corte (intercambia preview ↔ programa) | Botón **CORTE** o **Espacio** |
 | Fundido a negro | Botón **FUNDIDO** o **F** |
-| Salida limpia | Botón o **L** (salir con **L** o **Esc**) |
-| Cerrar ventana / salida limpia | **Esc** |
+| Ventana limpia (programa en ventana aparte) | Botón **🪟 Ventana limpia** |
+| Pantalla limpia (en la misma ventana) | Botón **🖥 Pantalla limpia** o **L** (salir con **L** o **Esc**) |
+| Cerrar el modal / la pantalla limpia | **Esc** |
 
 Cada celular muestra su **tally**: borde rojo y `EN VIVO · CAM 2` cuando está al aire,
 verde y `PREVIEW` cuando está en preview.
@@ -87,19 +88,31 @@ a la vez; la laptop sigue siendo el director principal (y la que se captura en O
 
 ## 3. Transmitir a YouTube / Facebook con OBS
 
-1. En el director pulsa **🖥 Salida limpia** (tecla **L**): queda solo el video de programa, sin interfaz.
-2. En OBS: **Fuentes → + → Captura de ventana** y elige la ventana del navegador.
-   (En Windows, si se ve negro, cambia el *Método de captura* a *Windows 10 (1903 y superior)*.
-   Si el navegador quedó en pantalla completa también puedes usar *Captura de pantalla*.)
-   Recorta los bordes con **Alt + arrastrar** si hace falta.
-3. Para el audio: activa **🔊 Sonido** en el director y en OBS agrega
+1. En el director pulsa **🪟 Ventana limpia**. Se abre una **ventana emergente** aparte que
+   muestra solo el programa (con los fundidos), mientras sigues usando el switcher en la
+   ventana principal. La primera vez el navegador puede bloquearla: permite las ventanas
+   emergentes para el sitio (icono en la barra de direcciones) y vuelve a pulsar.
+2. En OBS: **Fuentes → + → Captura de ventana** y elige la ventana
+   **"Salida limpia · CÓDIGO"**. (En Windows, si se ve negro, cambia el *Método de captura*
+   a *Windows 10 (1903 y superior)*.)
+3. Para el audio: activa **🔊 Sonido** en la ventana principal del director y en OBS agrega
    **Captura de audio de aplicación** (Windows) eligiendo el navegador, o usa el audio del escritorio.
 4. En OBS: **Ajustes → Emisión**, elige YouTube o Facebook Live, pega tu clave de transmisión
    y pulsa **Iniciar transmisión**.
-5. Mientras la salida limpia está activa, **los atajos siguen funcionando**: 1–9 para preview,
-   Espacio para cortar, F para fundido. Así diriges sin ver la interfaz.
 
-También sirve para un proyector: arrastra la ventana a la segunda pantalla y pulsa **L**.
+Consejos para la ventana limpia:
+
+- **No la minimices** (OBS no puede capturar ventanas minimizadas). Lo ideal es ponerla en un
+  segundo monitor, o dejarla visible al lado. Si Chrome la deja de pintar cuando queda tapada
+  por completo, muévela para que se vea al menos una parte.
+- **Doble clic** sobre ella = pantalla completa (para mandarla a un **proyector**: arrástrala a la
+  segunda pantalla y haz doble clic).
+- Con la ventana limpia enfocada, los atajos **1–9, Espacio y F** siguen funcionando.
+- Si recargas el director, la ventana queda abierta mostrando "Director desconectado";
+  pulsa otra vez **🪟 Ventana limpia** y vuelve a mostrar el programa (OBS no se entera).
+
+Si solo tienes un monitor y no quieres otra ventana, usa **🖥 Pantalla limpia** (tecla **L**):
+pone el programa a pantalla completa en la misma ventana, y diriges con los atajos de teclado.
 
 ## 4. Limitaciones
 

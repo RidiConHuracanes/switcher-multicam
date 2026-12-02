@@ -185,7 +185,8 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
 @keyframes parpadeo { 50% { opacity: .3; } }
 .contador { font-size: 13px; color: var(--tenue); }
 .acciones { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
-#btn-sonido[aria-pressed="true"] { background: var(--verde-osc); border-color: var(--verde); }
+#btn-sonido[aria-pressed="true"],
+#btn-ventana[aria-pressed="true"] { background: var(--verde-osc); border-color: var(--verde); }
 
 /* --- Cuerpo --- */
 .dir-cuerpo { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 16px; }
@@ -517,7 +518,8 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
     <div class="acciones">
       <button id="btn-invitar">📲 Invitar cámaras</button>
       <button id="btn-sonido" aria-pressed="false">🔇 Sonido: no</button>
-      <button id="btn-limpia" title="Atajo: L">🖥 Salida limpia</button>
+      <button id="btn-ventana" aria-pressed="false" title="Abre el programa en una ventana aparte (para OBS o proyector)">🪟 Ventana limpia</button>
+      <button id="btn-limpia" title="Programa a pantalla completa en esta misma ventana · Atajo: L">🖥 Pantalla limpia</button>
     </div>
   </header>
 
@@ -848,6 +850,12 @@ function irA(rol, sala) {
 // Al cerrar o recargar la pestaña liberamos el ID en el servidor de PeerJS
 // (así el director puede volver a entrar a la misma sala enseguida).
 window.addEventListener('pagehide', () => {
+  // La ventana limpia queda abierta (OBS la sigue capturando), pero sin video
+  if (ventanaLimpiaAbierta()) {
+    dir.ventanaEls.video.srcObject = null;
+    dir.ventanaEls.sin.hidden = false;
+    dir.ventanaEls.sin.textContent = 'Director desconectado';
+  }
   if (dir.peer) dir.peer.destroy();
   if (cel.peer) cel.peer.destroy();
   if (ctl.peer) ctl.peer.destroy();
@@ -928,6 +936,8 @@ const dir = {
   pantallaCompletaPropia: false,
   temporizadorReconexion: null,
   temporizadorAyuda: null,
+  ventana: null,          // ventana emergente de salida limpia (window.open)
+  ventanaEls: null,       // { video, sin, cortina } dentro de esa ventana
   qr: null,               // instancia de QRCode del modal
   modoInvitacion: 'cam',  // 'cam' o 'ctl' (qué QR muestra el modal)
   claveControl: '',       // clave secreta que solo va en el enlace del control remoto
@@ -1283,6 +1293,7 @@ function actualizarMonitores() {
   // Salida limpia: mismo stream que programa
   asignarStream($('video-limpio'), pgm ? pgm.stream : null);
   $('limpia-sin').hidden = !!(pgm && pgm.stream);
+  pintarVentanaLimpia(pgm);
 
   // Solo el monitor de programa puede sonar, y solo si "Sonido" está activado
   $('video-pgm').muted = !dir.sonido;
@@ -1335,7 +1346,9 @@ function fundido() {
   if (!dir.previewId) { aviso('No hay ninguna cámara en preview'); return; }
 
   dir.enTransicion = true;
-  const cortinas = document.querySelectorAll('#pantalla-director .cortina');
+  // Cortinas negras: monitor de programa, pantalla limpia y la ventana emergente (si está abierta)
+  const cortinas = [...document.querySelectorAll('#pantalla-director .cortina')];
+  if (ventanaLimpiaAbierta()) cortinas.push(dir.ventanaEls.cortina);
   const mitad = FUNDIDO_MS / 2;
   cortinas.forEach((c) => c.classList.add('activa'));     // 1) se va a negro
 
@@ -1472,6 +1485,109 @@ function alternarLimpia() {
   if (dir.limpiaActiva) cerrarLimpia(); else abrirLimpia();
 }
 
+// ---------- 5.11 Ventana limpia (ventana emergente aparte) ----------
+// Abrimos una ventana vacía (about:blank) y armamos su contenido desde aquí.
+// Como es del mismo origen, podemos poner en su <video> el MISMO MediaStream
+// de programa: no hace falta otra conexión ni volver a pedir el video.
+
+/** Estilos de la ventana emergente (texto fijo, no viene de ningún peer) */
+const CSS_VENTANA = `
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { cursor: none; font-family: system-ui, sans-serif; }
+  video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  .sin { position: fixed; inset: 0; display: grid; place-items: center; color: #8a94a3;
+         font-weight: 700; letter-spacing: 3px; text-transform: uppercase; }
+  .cortina { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none;
+             transition: opacity ${FUNDIDO_MS / 2}ms ease-in-out; }
+  .cortina.activa { opacity: 1; }
+  .ayuda { position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+           background: #000c; color: #8a94a3; padding: 8px 14px; border-radius: 8px;
+           font-size: 13px; transition: opacity .6s; pointer-events: none; }
+  .ayuda.oculta { opacity: 0; }
+`;
+
+function ventanaLimpiaAbierta() {
+  return !!(dir.ventana && !dir.ventana.closed && dir.ventanaEls);
+}
+
+function abrirVentanaLimpia() {
+  // Si ya está abierta, solo la traemos al frente
+  if (ventanaLimpiaAbierta()) { dir.ventana.focus(); return; }
+
+  // Nombre fijo por sala: si el director recarga, vuelve a encontrar la misma ventana
+  // (y OBS la sigue capturando sin reconfigurar nada).
+  const v = window.open('', 'switcher-salida-' + dir.codigo, 'popup,width=960,height=540');
+  if (!v) {
+    aviso('El navegador bloqueó la ventana emergente: permite las ventanas emergentes para este sitio y vuelve a pulsar.');
+    return;
+  }
+
+  // Armamos la página de la ventana con createElement (nada de innerHTML con datos externos)
+  const d = v.document;
+  const estilo = d.createElement('style');
+  estilo.textContent = CSS_VENTANA;
+  const titulo = d.createElement('title');
+  titulo.textContent = `Salida limpia · ${dir.codigo}`; // título estable: así la encuentra OBS
+  d.head.replaceChildren(titulo, estilo);
+
+  const video = d.createElement('video');
+  video.muted = true;        // el audio sale de la ventana principal (botón Sonido)
+  video.autoplay = true;
+  video.playsInline = true;
+  const sin = d.createElement('div');
+  sin.className = 'sin';
+  sin.textContent = 'Sin señal';
+  const cortina = d.createElement('div');
+  cortina.className = 'cortina';
+  const ayuda = d.createElement('div');
+  ayuda.className = 'ayuda';
+  ayuda.textContent = 'Doble clic = pantalla completa · 1–9, Espacio y F funcionan aquí también';
+  d.body.replaceChildren(video, sin, cortina, ayuda);
+  setTimeout(() => ayuda.classList.add('oculta'), 3500);
+
+  // Doble clic: pantalla completa (útil si la ventana va a un proyector)
+  d.addEventListener('dblclick', () => {
+    if (d.fullscreenElement) d.exitFullscreen().catch(() => {});
+    else d.documentElement.requestFullscreen().catch(() => {});
+  });
+  // Los atajos del switcher también funcionan con esta ventana enfocada
+  d.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() === 'l' || e.key === 'Escape') return; // estos son de la ventana principal
+    manejarTeclaDirector(e);
+  });
+  // Si el usuario la cierra, la olvidamos
+  v.addEventListener('pagehide', () => {
+    if (dir.ventana !== v) return;
+    dir.ventana = null;
+    dir.ventanaEls = null;
+    pintarBotonVentana();
+  });
+
+  dir.ventana = v;
+  dir.ventanaEls = { video, sin, cortina };
+  pintarBotonVentana();
+  actualizarMonitores();
+}
+
+/** Pone el video de programa en la ventana emergente (si está abierta) */
+function pintarVentanaLimpia(pgm) {
+  if (!ventanaLimpiaAbierta()) {
+    if (dir.ventana && dir.ventana.closed) { dir.ventana = null; dir.ventanaEls = null; pintarBotonVentana(); }
+    return;
+  }
+  const stream = pgm ? pgm.stream : null;
+  asignarStream(dir.ventanaEls.video, stream);
+  dir.ventanaEls.sin.hidden = !!stream;
+  dir.ventanaEls.sin.textContent = 'Sin señal';
+}
+
+function pintarBotonVentana() {
+  const abierta = ventanaLimpiaAbierta();
+  const btn = $('btn-ventana');
+  btn.setAttribute('aria-pressed', String(abierta));
+  btn.textContent = abierta ? '🪟 Ventana limpia: abierta' : '🪟 Ventana limpia';
+}
+
 // Si el usuario sale de pantalla completa con Esc, cerramos también el overlay
 document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement && dir.pantallaCompletaPropia && dir.limpiaActiva) {
@@ -1480,7 +1596,7 @@ document.addEventListener('fullscreenchange', () => {
   }
 });
 
-// ---------- 5.11 Modal "Invitar cámaras" ----------
+// ---------- 5.12 Modal "Invitar cámaras" ----------
 
 function enlaceCamara() {
   const params = new URLSearchParams({ rol: 'cam', sala: dir.codigo });
@@ -1550,13 +1666,16 @@ async function copiarEnlace() {
   setTimeout(() => { $('btn-copiar').textContent = 'Copiar'; }, 1500);
 }
 
-// ---------- 5.12 Botones y atajos de teclado ----------
+// ---------- 5.13 Botones y atajos de teclado ----------
 
 function conectarEventosDirector() {
   $('btn-corte').addEventListener('click', corte);
   $('btn-fundido').addEventListener('click', fundido);
   $('btn-sonido').addEventListener('click', alternarSonido);
   $('btn-limpia').addEventListener('click', abrirLimpia);
+  $('btn-ventana').addEventListener('click', abrirVentanaLimpia);
+  // Si la ventana emergente se cierra sin avisar, el botón se actualiza igual
+  setInterval(() => { if (dir.ventana && dir.ventana.closed) pintarVentanaLimpia(null); }, 1000);
   $('btn-invitar').addEventListener('click', abrirModal);
   $('btn-cerrar-modal').addEventListener('click', cerrarModal);
   $('btn-copiar').addEventListener('click', copiarEnlace);
@@ -1605,7 +1724,7 @@ function manejarTeclaDirector(e) {
   }
 }
 
-// ---------- 5.13 Controles remotos ----------
+// ---------- 5.14 Controles remotos ----------
 // El control remoto se conecta solo por datos. El director le manda:
 //   { tipo:'estado', camaras:[{numero, nombre, senal}], programa, preview }
 //   { tipo:'mini', numero, img }   ← miniatura JPEG en base64
