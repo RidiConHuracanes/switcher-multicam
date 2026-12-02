@@ -274,6 +274,7 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
 }
 .tile.en-preview .tile-insignia { background: var(--verde); color: #04150b; }
 .tile.al-aire .tile-insignia { background: var(--rojo); color: #fff; }
+.tile.congelada .tile-insignia { background: var(--ambar); color: #1a1000; }
 .tile-nombre {
   position: absolute; left: 0; right: 0; bottom: 0;
   padding: 16px 8px 6px;
@@ -371,7 +372,34 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
   overflow: hidden;
 }
 .cam-vivo video { object-fit: cover; }
-.cam-vivo video.espejo { transform: scaleX(-1); }
+.cam-lienzo {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+  background: #000;
+}
+/* El espejo (frontal) se aplica desde JS con style.transform */
+
+/* Barra de zoom */
+.cam-zoom {
+  position: absolute;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 92px);
+  transform: translateX(-50%);
+  width: min(92vw, 420px);
+  display: flex; align-items: center; gap: 10px;
+  background: #000a;
+  padding: 8px 12px;
+  border-radius: 99px;
+}
+.cam-zoom input { flex: 1; accent-color: var(--verde); height: 28px; }
+.cam-zoom button {
+  width: 40px; height: 40px; padding: 0;
+  border-radius: 50%;
+  background: #000b; border-color: #fff3;
+  font-size: 22px; line-height: 1;
+}
+.cam-zoom-valor { min-width: 46px; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* Marco del tally: un borde grueso dibujado por encima del video */
 .cam-marco {
@@ -601,10 +629,18 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
   <!-- Paso 2: en vivo -->
   <div id="cam-vivo" class="cam-vivo" data-tally="off" hidden>
     <video id="cam-video" muted playsinline autoplay></video>
+    <!-- Zoom digital: aquí se dibuja el centro ampliado y de aquí sale el video que se envía -->
+    <canvas id="cam-lienzo" class="cam-lienzo" width="1280" height="720" hidden></canvas>
     <div class="cam-marco"></div>
     <div class="cam-arriba">
       <div id="cam-etiqueta" class="cam-etiqueta">SIN CONEXIÓN</div>
       <div id="cam-estado" class="cam-estado espera">Conectando…</div>
+    </div>
+    <div id="cam-zoom-caja" class="cam-zoom" hidden>
+      <button id="btn-zoom-menos" aria-label="Alejar">−</button>
+      <input id="cam-zoom" type="range" min="1" max="4" step="0.1" value="1" aria-label="Zoom">
+      <button id="btn-zoom-mas" aria-label="Acercar">+</button>
+      <span id="cam-zoom-valor" class="cam-zoom-valor">1.0×</span>
     </div>
     <div class="cam-controles">
       <button id="btn-cambiar">🔄 Cambiar</button>
@@ -668,6 +704,11 @@ const CLAVE_NOMBRE = 'switcher.nombreCamara'; // clave en localStorage
 const MINIATURA_MS = 450;            // cada cuánto se mandan miniaturas al control remoto
 const MINIATURA_ANCHO = 256;         // tamaño de cada miniatura (16:9)
 const MINIATURA_ALTO = 144;
+const REVISAR_CONGELADAS_MS = 2000;  // cada cuánto el director mira si llegan cuadros nuevos
+const CONGELADA_MS = 4000;           // sin cuadros nuevos este tiempo = "congelada"
+const RESCATE_CADA_MS = 8000;        // separación entre intentos de rescate
+const RESCATES_MAX = 6;              // después de esto deja de insistir (avisa al operador)
+const ESPERA_NUEVA_LLAMADA_MS = 8000; // si cae el video pero no los datos, espera una llamada nueva
 
 // Servidores ICE: sirven para que dos dispositivos se encuentren a través de routers.
 const ICE_SERVERS = [
@@ -923,6 +964,7 @@ function iniciarDirector(salaURL) {
 
   conectarEventosDirector();
   actualizarTodo();
+  setInterval(revisarCongeladas, REVISAR_CONGELADAS_MS);
 
   if (!peerJsDisponible()) {
     ponerEstadoDir('error', 'No se pudo cargar PeerJS (¿sin internet?)');
@@ -1044,6 +1086,12 @@ function obtenerCamara(idPeer, metadata) {
       conn: null,
       tile: null,
       video: null,
+      // Detección de imagen congelada
+      framesPrevios: null,
+      quietaDesde: null,
+      congelada: false,
+      rescates: 0,
+      ultimoRescate: 0,
     };
     dir.camaras.set(idPeer, cam);
     crearTile(cam);
@@ -1078,6 +1126,8 @@ function recibirLlamada(call) {
     vieja.close();
   }
   cam.call = call;
+  cam.framesPrevios = null; // llamada nueva: el contador de cuadros empieza de cero
+  cam.quietaDesde = null;
   const vigente = () => cam.call === call && dir.camaras.get(cam.id) === cam;
 
   call.answer(); // contestamos sin enviar video: el director solo recibe
@@ -1097,7 +1147,19 @@ function recibirLlamada(call) {
     actualizarTodo();
   });
 
-  const caer = () => { if (vigente()) quitarCamara(cam); };
+  const caer = () => {
+    if (!vigente()) return;
+    if (cam.conn && cam.conn.open) {
+      // Se cayó el video pero el canal de datos sigue vivo: seguramente la
+      // cámara está rehaciendo la llamada. Le damos unos segundos antes de sacarla.
+      cam.call = null;
+      setTimeout(() => {
+        if (dir.camaras.get(cam.id) === cam && !cam.call) quitarCamara(cam);
+      }, ESPERA_NUEVA_LLAMADA_MS);
+    } else {
+      quitarCamara(cam);
+    }
+  };
   call.on('close', caer);
   call.on('error', caer);
   vigilarConexion(call.peerConnection, vigente, caer);
@@ -1192,7 +1254,10 @@ function actualizarTiles() {
     t.classList.toggle('en-preview', enPreview);
     t.querySelector('.tile-numero').textContent = cam.numero;
     t.querySelector('.tile-nombre').textContent = cam.nombre;   // textContent = texto seguro
-    t.querySelector('.tile-insignia').textContent = alAire ? 'AL AIRE' : (enPreview ? 'PVW' : '');
+    t.classList.toggle('congelada', cam.congelada);
+    t.querySelector('.tile-insignia').textContent = cam.congelada
+      ? '⚠ CONGELADA'
+      : (alAire ? 'AL AIRE' : (enPreview ? 'PVW' : ''));
     t.querySelector('.tile-espera').hidden = !!cam.stream;
     t.title = `CAM ${cam.numero} · ${cam.nombre}`;
   }
@@ -1298,7 +1363,69 @@ function enviarTally(cam) {
   }
 }
 
-// ---------- 5.8 Sonido ----------
+// ---------- 5.8 Cámaras congeladas ----------
+// Con getStats() leemos cuántos cuadros de video llevamos decodificados de
+// cada cámara. Si el número no sube durante CONGELADA_MS, la imagen está
+// congelada: le pedimos a la cámara que se rescate. Alternamos dos niveles:
+//   'video'   → el celular reabre su cámara (lo típico cuando iOS la "pausa")
+//   'llamada' → el celular rehace la llamada de video (si el problema es la conexión)
+
+async function revisarCongeladas() {
+  // Con la pestaña oculta el navegador puede frenar el video: no sacamos conclusiones
+  if (document.hidden) return;
+  const ahora = Date.now();
+
+  for (const cam of [...dir.camaras.values()]) {
+    const pc = cam.call && cam.call.peerConnection;
+    if (!pc || !cam.stream) continue;
+    const ice = pc.iceConnectionState;
+    if (ice !== 'connected' && ice !== 'completed') continue;
+
+    let frames = null;
+    try {
+      const informe = await pc.getStats();
+      informe.forEach((r) => {
+        if (r.type === 'inbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) frames = r.framesDecoded;
+      });
+    } catch { continue; }
+    if (frames == null || dir.camaras.get(cam.id) !== cam) continue;
+
+    // ¿Llegaron cuadros nuevos? → todo bien
+    if (cam.framesPrevios === null || frames !== cam.framesPrevios) {
+      cam.framesPrevios = frames;
+      cam.quietaDesde = null;
+      if (cam.congelada) {
+        cam.congelada = false;
+        cam.rescates = 0;
+        aviso(`CAM ${cam.numero} se recuperó`);
+        actualizarTiles();
+      }
+      continue;
+    }
+
+    // Sin cuadros nuevos
+    if (!cam.quietaDesde) cam.quietaDesde = ahora;
+    if (ahora - cam.quietaDesde < CONGELADA_MS) continue;
+
+    if (!cam.congelada) {
+      cam.congelada = true;
+      aviso(`CAM ${cam.numero} · ${cam.nombre} está congelada · intentando recuperarla…`);
+      actualizarTiles();
+    }
+    if (cam.rescates >= RESCATES_MAX || ahora - cam.ultimoRescate < RESCATE_CADA_MS) continue;
+    if (!cam.conn || !cam.conn.open) continue;
+
+    cam.rescates++;
+    cam.ultimoRescate = ahora;
+    const nivel = cam.rescates % 2 === 1 ? 'video' : 'llamada';
+    try { cam.conn.send({ tipo: 'rescate', nivel }); } catch { /* lo intentamos en la próxima */ }
+    if (cam.rescates === RESCATES_MAX) {
+      aviso(`CAM ${cam.numero} sigue congelada: revisa el celular (que esté en la app y desbloqueado)`);
+    }
+  }
+}
+
+// ---------- 5.9 Sonido ----------
 
 function alternarSonido() {
   dir.sonido = !dir.sonido;
@@ -1310,7 +1437,7 @@ function alternarSonido() {
   reproducir(video); // el clic cuenta como "gesto del usuario" para el autoplay con audio
 }
 
-// ---------- 5.9 Salida limpia ----------
+// ---------- 5.10 Salida limpia ----------
 
 function abrirLimpia() {
   dir.limpiaActiva = true;
@@ -1353,7 +1480,7 @@ document.addEventListener('fullscreenchange', () => {
   }
 });
 
-// ---------- 5.10 Modal "Invitar cámaras" ----------
+// ---------- 5.11 Modal "Invitar cámaras" ----------
 
 function enlaceCamara() {
   const params = new URLSearchParams({ rol: 'cam', sala: dir.codigo });
@@ -1423,7 +1550,7 @@ async function copiarEnlace() {
   setTimeout(() => { $('btn-copiar').textContent = 'Copiar'; }, 1500);
 }
 
-// ---------- 5.11 Botones y atajos de teclado ----------
+// ---------- 5.12 Botones y atajos de teclado ----------
 
 function conectarEventosDirector() {
   $('btn-corte').addEventListener('click', corte);
@@ -1478,7 +1605,7 @@ function manejarTeclaDirector(e) {
   }
 }
 
-// ---------- 5.12 Controles remotos ----------
+// ---------- 5.13 Controles remotos ----------
 // El control remoto se conecta solo por datos. El director le manda:
 //   { tipo:'estado', camaras:[{numero, nombre, senal}], programa, preview }
 //   { tipo:'mini', numero, img }   ← miniatura JPEG en base64
@@ -1618,7 +1745,16 @@ const cel = {
   temporizadorTimeout: null,
   estadoTally: 'off',
   cambiando: false,
+  ultimoRescate: 0,       // última vez que reabrimos la cámara por un pedido del director
+  // Zoom: "optico" = lo hace la cámara (applyConstraints); si no, digital (canvas)
+  zoom: { valor: 1, min: 1, max: 4, paso: 0.1, optico: false, disponible: false },
+  // Lienzo del zoom digital: recorta el centro del video y lo envía como otro track
+  lienzo: { canvas: null, ctx: null, track: null, activo: false, bucle: 0 },
 };
+
+const ZOOM_DIGITAL_MAX = 4;     // más de 4× digital se ve demasiado pixelado
+const MUTE_ANTES_DE_REABRIR_MS = 2500;
+const RESCATE_MIN_MS = 5000;    // la cámara no se reabre más de una vez cada 5 s
 
 // ---------- 6.1 Pantalla de configuración ----------
 
@@ -1648,6 +1784,19 @@ function iniciarConfigCamara(sala) {
   $('btn-cambiar').addEventListener('click', cambiarCamara);
   $('btn-micro').addEventListener('click', alternarMicrofono);
   $('btn-salir').addEventListener('click', salirCamara);
+
+  // Zoom: barra deslizante y botones − / +
+  $('cam-zoom').addEventListener('input', (e) => aplicarZoom(Number(e.target.value)));
+  $('btn-zoom-menos').addEventListener('click', () => aplicarZoom(cel.zoom.valor - 0.5));
+  $('btn-zoom-mas').addEventListener('click', () => aplicarZoom(cel.zoom.valor + 0.5));
+
+  // Al volver a la app (iPhone sobre todo), revisamos que la cámara siga viva
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !cel.activa) return;
+    reproducir($('cam-video'));
+    const v = videoCrudo();
+    if (!v || v.readyState === 'ended' || v.muted) reabrirVideo('volvimos a la app');
+  });
 }
 
 function mostrarErrorCamara(texto) {
@@ -1731,7 +1880,10 @@ async function iniciarCamara() {
   // Pasamos a la vista en vivo
   $('cam-config').hidden = true;
   $('cam-vivo').hidden = false;
+  cel.zoom.valor = 1;
+  prepararTrackVideo(videoCrudo());
   mostrarVideoLocal();
+  configurarZoom();
   $('btn-micro').hidden = !cel.enviarAudio;
   pintarMicrofono();
   pintarTally('off', null, false);
@@ -1745,8 +1897,28 @@ function mostrarVideoLocal() {
   const video = $('cam-video');
   video.srcObject = null;          // reasignar fuerza a algunos navegadores a refrescar
   video.srcObject = cel.stream;
-  video.classList.toggle('espejo', cel.frontal); // la frontal se ve en espejo (solo aquí)
+  pintarTransformLocal();
   reproducir(video);
+  if (cel.lienzo.activo) reiniciarBucleLienzo(); // el zoom digital dibuja desde este <video>
+}
+
+/**
+ * El preview propio. Con zoom digital mostramos el canvas recortado (es justo
+ * lo que recibe el director) ENCIMA del <video>. El video sigue visible debajo:
+ * si lo ocultáramos (display:none u opacity 0) el navegador dejaría de darle
+ * cuadros y el canvas se congelaría. Tampoco escalamos el <video> con CSS:
+ * Safari en iOS tiene fallos de renderizado con transform sobre video.
+ */
+function pintarTransformLocal() {
+  const espejo = cel.frontal ? 'scaleX(-1)' : 'none';  // la frontal se ve en espejo (solo aquí)
+  $('cam-video').style.transform = espejo;
+  $('cam-lienzo').style.transform = espejo;
+  $('cam-lienzo').hidden = !cel.lienzo.activo;
+}
+
+/** El track de video "crudo" (el que sale de la cámara) */
+function videoCrudo() {
+  return cel.stream ? cel.stream.getVideoTracks()[0] || null : null;
 }
 
 function salirCamara() {
@@ -1760,7 +1932,11 @@ function salirCamara() {
   cel.peer = null;
   if (cel.stream) cel.stream.getTracks().forEach((t) => t.stop());
   cel.stream = null;
+  desactivarLienzo();
+  if (cel.lienzo.track) cel.lienzo.track.stop();
+  cel.lienzo.track = null;
   $('cam-video').srcObject = null;
+  $('cam-zoom-caja').hidden = true;
   soltarWakeLock();
 
   $('cam-vivo').hidden = true;
@@ -1873,10 +2049,22 @@ function conectarAlDirector() {
     ponerEstadoCam('Conectado al director', 'ok');
   });
   conn.on('data', (datos) => {
-    if (vigente()) recibirTally(datos);
+    if (vigente()) recibirDatosCam(datos);
   });
   conn.on('close', caer);
   conn.on('error', caer);
+
+  engancharLlamada(call, intento);
+}
+
+/**
+ * Prepara una llamada de video (la primera o una rehecha): vigila que siga
+ * viva, limita el bitrate y, si hay zoom digital, envía el track del lienzo.
+ * Solo cuenta mientras sea LA llamada actual (cel.call === call).
+ */
+function engancharLlamada(call, intento) {
+  const vigente = () => cel.intento === intento && cel.activa && cel.call === call;
+  const caer = () => { if (vigente()) programarReintentoCam(); };
   call.on('close', caer);
   call.on('error', caer);
 
@@ -1891,6 +2079,53 @@ function conectarAlDirector() {
         limitarBitrate(pc);
       }
     });
+  }
+  sincronizarSender();
+}
+
+/**
+ * Rehace SOLO la llamada de video (el canal de datos sigue abierto).
+ * El director la recibe como la misma cámara: conserva su número y si estaba al aire.
+ */
+function rehacerLlamada() {
+  if (!cel.conectado || !cel.peer || cel.peer.disconnected || cel.peer.destroyed) return;
+  const vieja = cel.call;
+  const nueva = cel.peer.call(PREFIJO_DIRECTOR + cel.sala, cel.stream, { metadata: { nombre: cel.nombre } });
+  if (!nueva) return;
+  cel.call = nueva;                      // primero cambiamos: así el cierre de la vieja no cuenta como caída
+  engancharLlamada(nueva, cel.intento);
+
+  // La vieja se cierra recién cuando la nueva ya conectó. Si la cerráramos ya,
+  // ese aviso le llegaría al director ANTES que la llamada nueva (que pasa por
+  // el servidor de señalización) y creería que la cámara se fue.
+  let hecho = false;
+  const cerrarVieja = () => {
+    if (hecho) return;
+    hecho = true;
+    try { if (vieja) vieja.close(); } catch { /* ya cerrada */ }
+  };
+  const pc = nueva.peerConnection;
+  if (pc) {
+    pc.addEventListener('iceconnectionstatechange', () => {
+      const s = pc.iceConnectionState;
+      if (s === 'connected' || s === 'completed') cerrarVieja();
+    });
+  }
+  setTimeout(cerrarVieja, 10000); // por si nunca conecta: no dejar dos llamadas abiertas
+}
+
+/** Mensajes del director: tally y pedidos de rescate si nos ve congelados */
+function recibirDatosCam(datos) {
+  if (!datos || typeof datos !== 'object') return;
+  if (datos.tipo === 'tally') {
+    recibirTally(datos);
+  } else if (datos.tipo === 'rescate') {
+    if (datos.nivel === 'llamada') {
+      console.info('[cámara] el director pide rehacer la llamada');
+      rehacerLlamada();
+    } else {
+      reabrirVideo('el director ve la imagen congelada');
+    }
   }
 }
 
@@ -1963,53 +2198,214 @@ function pintarTally(estado, numero, conectado) {
 
 /** Cambia entre cámara frontal y trasera SIN reconectar (replaceTrack) */
 async function cambiarCamara() {
-  if (cel.cambiando || !cel.stream) return;
-  cel.cambiando = true;
   const btn = $('btn-cambiar');
   btn.disabled = true;
+  await reemplazarVideo(!cel.frontal);
+  btn.disabled = false;
+}
 
-  const vieja = cel.stream.getVideoTracks()[0];
-  const frontalNueva = !cel.frontal;
+/**
+ * Reabre la cámara actual. Es la "autorrecuperación": iOS a veces deja el
+ * track muteado o terminado (notificaciones, Centro de control, llamadas,
+ * bloquear la pantalla) y el video queda congelado.
+ */
+function reabrirVideo(motivo) {
+  if (!cel.activa || cel.cambiando) return;
+  const ahora = Date.now();
+  if (ahora - cel.ultimoRescate < RESCATE_MIN_MS) return; // no reabrir en bucle
+  cel.ultimoRescate = ahora;
+  console.info('[cámara] reabriendo la cámara:', motivo);
+  aviso('Reiniciando la cámara…');
+  reemplazarVideo(cel.frontal);
+}
 
-  // 1) Detenemos el track viejo: muchos celulares no pueden abrir dos cámaras a la vez
+/**
+ * Abre una cámara nueva y la pone en lugar de la vieja:
+ *  1) stop() del track viejo (muchos celulares no abren dos cámaras a la vez)
+ *  2) getUserMedia del nuevo (si falla, se intenta volver al lente anterior)
+ *  3) se actualiza el stream local, el zoom y el sender (replaceTrack)
+ */
+async function reemplazarVideo(frontalDeseado) {
+  if (cel.cambiando || !cel.stream) return false;
+  cel.cambiando = true;
+
+  const vieja = videoCrudo();
   if (vieja) vieja.stop();
 
-  // 2) Abrimos la otra cámara (si falla, intentamos volver a la anterior)
   let nueva = null;
   try {
-    const s = await navigator.mediaDevices.getUserMedia({ video: restriccionesVideo(frontalNueva) });
+    const s = await navigator.mediaDevices.getUserMedia({ video: restriccionesVideo(frontalDeseado) });
     nueva = s.getVideoTracks()[0];
-    cel.frontal = frontalNueva;
+    cel.frontal = frontalDeseado;
   } catch (err) {
-    console.warn('[cámara] no se pudo cambiar de cámara:', err);
-    aviso('No se pudo cambiar de cámara');
-    try {
-      const s = await navigator.mediaDevices.getUserMedia({ video: restriccionesVideo(cel.frontal) });
-      nueva = s.getVideoTracks()[0];
-    } catch (err2) {
-      aviso(traducirErrorMedios(err2));
+    console.warn('[cámara] no se pudo abrir la cámara:', err);
+    if (frontalDeseado !== cel.frontal) {
+      aviso('No se pudo cambiar de cámara');
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ video: restriccionesVideo(cel.frontal) });
+        nueva = s.getVideoTracks()[0];
+      } catch (err2) {
+        aviso(traducirErrorMedios(err2));
+      }
+    } else {
+      aviso(traducirErrorMedios(err));
     }
   }
 
-  if (nueva) {
-    // 3) Actualizamos nuestro stream local
+  if (nueva && cel.stream) {
     if (vieja) cel.stream.removeTrack(vieja);
     cel.stream.addTrack(nueva);
+    prepararTrackVideo(nueva);
     mostrarVideoLocal();
-
-    // 4) Reemplazamos el track en la conexión que ya existe (sin volver a llamar)
-    const pc = cel.call && cel.call.peerConnection;
-    if (pc) {
-      const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
-      if (sender) {
-        try { await sender.replaceTrack(nueva); }
-        catch (e) { console.warn('[cámara] replaceTrack falló', e); }
-      }
-    }
+    configurarZoom();          // cada lente tiene su propio rango de zoom
+    await sincronizarSender(); // replaceTrack en la llamada que ya existe
+  } else if (nueva) {
+    nueva.stop();              // salimos mientras abría: no dejar la cámara encendida
   }
 
-  btn.disabled = false;
   cel.cambiando = false;
+  return !!nueva;
+}
+
+/** Escucha los avisos del track: si iOS lo mutea un rato o lo termina, lo reabrimos */
+function prepararTrackVideo(track) {
+  if (!track) return;
+  track.addEventListener('ended', () => {
+    if (videoCrudo() === track) reabrirVideo('la cámara se cortó');
+  });
+  track.addEventListener('mute', () => {
+    setTimeout(() => {
+      if (videoCrudo() === track && track.muted && document.visibilityState === 'visible') {
+        reabrirVideo('la cámara quedó muteada');
+      }
+    }, MUTE_ANTES_DE_REABRIR_MS);
+  });
+}
+
+/** Qué track de video hay que enviar: el del lienzo (zoom digital) o el crudo */
+function trackParaEnviar() {
+  return cel.lienzo.activo && cel.lienzo.track ? cel.lienzo.track : videoCrudo();
+}
+
+/** Pone en la llamada actual el track que corresponde (sin renegociar) */
+async function sincronizarSender() {
+  const pc = cel.call && cel.call.peerConnection;
+  if (!pc) return;
+  // Buscamos el sender de video por su transceiver (funciona aunque el track esté vacío)
+  const transceiver = pc.getTransceivers().find((t) => t.receiver.track && t.receiver.track.kind === 'video');
+  const sender = transceiver && transceiver.sender;
+  const destino = trackParaEnviar();
+  if (!sender || !destino || sender.track === destino) return;
+  try { await sender.replaceTrack(destino); }
+  catch (e) { console.warn('[cámara] replaceTrack falló', e); }
+}
+
+// ---------- 6.7 Zoom ----------
+
+/** Mira si la cámara tiene zoom óptico/nativo; si no, prepara el zoom digital */
+function configurarZoom() {
+  const track = videoCrudo();
+  const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+  const z = cel.zoom;
+
+  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+    // Zoom de la propia cámara (Chrome en Android y otros): mejor calidad
+    z.optico = true;
+    z.min = caps.zoom.min;
+    z.max = Math.min(caps.zoom.max, 10);
+    z.paso = caps.zoom.step || 0.1;
+    z.disponible = true;
+  } else {
+    // Zoom digital: recortamos el centro de la imagen en un canvas (iPhone, etc.)
+    z.optico = false;
+    z.min = 1;
+    z.max = ZOOM_DIGITAL_MAX;
+    z.paso = 0.1;
+    z.disponible = typeof HTMLCanvasElement.prototype.captureStream === 'function';
+  }
+
+  const barra = $('cam-zoom');
+  barra.min = z.min;
+  barra.max = z.max;
+  barra.step = z.paso;
+  $('cam-zoom-caja').hidden = !z.disponible;
+  aplicarZoom(z.valor);
+}
+
+function aplicarZoom(valor) {
+  const z = cel.zoom;
+  if (!z.disponible || !Number.isFinite(valor)) return;
+  z.valor = Math.min(z.max, Math.max(z.min, Math.round(valor * 10) / 10));
+
+  if (z.optico) {
+    desactivarLienzo();
+    const track = videoCrudo();
+    if (track) {
+      track.applyConstraints({ advanced: [{ zoom: z.valor }] })
+        .catch((e) => console.warn('[cámara] no se pudo aplicar el zoom', e));
+    }
+  } else if (z.valor > 1.01) {
+    activarLienzo();
+  } else {
+    desactivarLienzo();
+  }
+
+  pintarTransformLocal();
+  sincronizarSender();
+  $('cam-zoom').value = z.valor;
+  $('cam-zoom-valor').textContent = z.valor.toFixed(1) + '×';
+}
+
+/** Zoom digital: empieza a dibujar el centro ampliado del video en el canvas */
+function activarLienzo() {
+  const l = cel.lienzo;
+  if (l.activo) return;
+  if (!l.canvas) {
+    l.canvas = $('cam-lienzo');   // el mismo canvas sirve de preview y de fuente del track
+    l.ctx = l.canvas.getContext('2d');
+  }
+  if (!l.track || l.track.readyState === 'ended') {
+    l.track = l.canvas.captureStream(30).getVideoTracks()[0];
+  }
+  l.activo = true;
+  reiniciarBucleLienzo();
+}
+
+function desactivarLienzo() {
+  cel.lienzo.activo = false;
+  cel.lienzo.bucle++; // corta el bucle de dibujo que esté corriendo
+}
+
+/** Arranca (o reinicia) el bucle que dibuja cada cuadro en el canvas */
+function reiniciarBucleLienzo() {
+  const l = cel.lienzo;
+  const mio = ++l.bucle;              // si arranca otro bucle, este se detiene solo
+  const video = $('cam-video');
+
+  // Un temporizador simple a ~30 cuadros por segundo. (requestVideoFrameCallback
+  // sería más preciso, pero deja de dispararse si el video no se está pintando.)
+  const paso = () => {
+    if (!l.activo || l.bucle !== mio) return;
+    dibujarLienzo(video);
+    setTimeout(paso, 1000 / 30);
+  };
+  paso();
+}
+
+function dibujarLienzo(video) {
+  const l = cel.lienzo;
+  const w = video.videoWidth;
+  const h = video.videoHeight;
+  if (!w || !h) return;
+  if (l.canvas.width !== w || l.canvas.height !== h) {
+    l.canvas.width = w;
+    l.canvas.height = h;
+  }
+  // Recortamos el centro (1/zoom del tamaño) y lo estiramos a todo el canvas
+  const z = cel.zoom.valor;
+  const rw = w / z;
+  const rh = h / z;
+  l.ctx.drawImage(video, (w - rw) / 2, (h - rh) / 2, rw, rh, 0, 0, w, h);
 }
 
 function alternarMicrofono() {

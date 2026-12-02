@@ -43,6 +43,28 @@ La cámara del celular **solo funciona con HTTPS**, y GitHub Pages lo da gratis.
 Cada celular muestra su **tally**: borde rojo y `EN VIVO · CAM 2` cuando está al aire,
 verde y `PREVIEW` cuando está en preview.
 
+### Zoom
+
+En cada celular hay una barra de zoom (y botones − / +):
+
+- Si el navegador permite controlar el zoom de la cámara (Chrome en muchos Android), se usa
+  el **zoom de la propia cámara**, con mejor calidad.
+- Si no (por ejemplo en **iPhone/Safari**), se usa un **zoom digital de hasta 4×**: se recorta
+  el centro de la imagen. Pierde algo de nitidez y gasta un poco más de batería.
+
+### Cámaras congeladas (sobre todo iPhone)
+
+iOS a veces "pausa" la cámara (notificaciones, Centro de control, una llamada, bloquear la
+pantalla) y la imagen queda congelada. La app se recupera sola:
+
+1. El celular vigila su cámara y, si iOS la corta o la deja pausada, la vuelve a abrir.
+2. El director revisa que de cada cámara lleguen cuadros nuevos. Si una deja de mandarlos,
+   la marca con **⚠ CONGELADA** y le pide que reabra la cámara y, si no basta, que rehaga la
+   conexión de video. La cámara conserva su número y su lugar al aire.
+
+Si aun así sigue congelada, revisa que el celular esté **desbloqueado y con la app en
+pantalla**: ningún navegador puede seguir filmando con la pantalla apagada o en otra app.
+
 > Para probar sin subirlo todavía puedes servirlo en la laptop (`npx serve` o
 > `python -m http.server`) y abrir `http://localhost:...` como director. Los celulares, en
 > cambio, necesitan HTTPS, así que para ellos usa la versión de GitHub Pages.
